@@ -1,6 +1,5 @@
 import json_repair
 from  ...utils import call_llm_api, logger
-from config import get_config
 
 class GraphAgenticDecomposer:
     def __init__(self, dataset_name, config):
@@ -9,7 +8,7 @@ class GraphAgenticDecomposer:
         self.dataset_name = dataset_name
             
     def read_schema(self, schema_path: str) -> str:
-        with open(schema_path, "r") as f:
+        with open(schema_path, encoding="utf-8") as f:
             schema = f.read()
         return schema
     
@@ -70,12 +69,21 @@ class GraphAgenticDecomposer:
     def question_decomposition(self, question, schema_path):
         try:
             decomposition_result = self.decompose(question, schema_path)
-            sub_questions = decomposition_result.get("sub_questions", [])
-            logger.info(f"Original question: {question}")
-            logger.info(f"Decomposed into {len(sub_questions)} sub-questions:")
-            for i, sub_question in enumerate(sub_questions):
-                logger.info(f"  Sub-question {i + 1}: {sub_question}")
+            raw_questions = decomposition_result.get("sub_questions")
+            if not isinstance(raw_questions, list) or not raw_questions:
+                raise ValueError("Expected at least one sub-question")
+            sub_questions = []
+            for item in raw_questions:
+                if isinstance(item, list) and len(item) == 1:
+                    item = item[0]
+                if isinstance(item, dict):
+                    item = item.get("sub-question")
+                if not isinstance(item, str) or not item.strip():
+                    raise ValueError("Invalid sub-question")
+                sub_questions.append(item.strip())
         except Exception as e:
-            logger.error(f"Error decomposing question: {str(e)}")
-            sub_questions = [{"sub-question": question}]
+            logger.warning(f"Using the original question after decomposition failed ({e})")
+            sub_questions = [question]
+        for index, sub_question in enumerate(sub_questions, start=1):
+            logger.info(f"Sub-question {index}: {sub_question}")
         return sub_questions

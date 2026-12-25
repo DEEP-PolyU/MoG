@@ -27,6 +27,13 @@ Do not include any reasoning process, sub-question answers, or explanations.
 Provide a comprehensive and accurate final answer:"""
 
 
+def _format_triple(triple):
+    if isinstance(triple, str):
+        return triple
+    head, relation, tail = triple
+    return f"({head}, {relation}, {tail})"
+
+
 class MixtureOfGraphQuestionAnswerPipeline:
     def __init__(self, config):
         self.llm_client = LLMCompletionCall(config.output.results_dir)
@@ -39,8 +46,7 @@ class MixtureOfGraphQuestionAnswerPipeline:
 
     def combine_retrieved_chunks_and_triples(self, chunk_contents, triple_contents, triple_paths):
         context = "=== Retrieved Knowledge ==="
-        triple_strings = ['({}, {}, {})'.format(*triple) for triple in triple_contents]
-        final_triple_content = ', '.join(triple_strings)
+        final_triple_content = ', '.join(_format_triple(triple) for triple in triple_contents)
         context += f"\nTriples:\n{final_triple_content}\n"
         if triple_paths:
             context += "\nTriple Paths:\n"
@@ -69,7 +75,7 @@ class MixtureOfGraphQuestionAnswerPipeline:
         logger.info(f"   Retrieved {len(triple_contents)} triples")
         logger.info(f"   Retrieved {len(retrieved_triple_paths)} triple paths")
         logger.warning(f"   Activated experts: {len(mog_result.activated_experts)}")
-        triple_strings = ['({}, {}, {})'.format(*triple) for triple in triple_contents]
+        triple_strings = [_format_triple(triple) for triple in triple_contents]
         processing_stats["activated_experts"].extend(mog_result.activated_experts)
         processing_stats["retrieved_chunks"].extend(mog_result.final_chunk_ids)
         processing_stats["retrieved_chunk_contents"].extend(chunk_contents)
@@ -203,9 +209,9 @@ class MixtureOfGraphQuestionAnswerPipeline:
                 for item in sub_answers
             ])
 
-            retrieved_chunk_contents = list(set(processing_stats_sub_questions["retrieved_chunk_contents"]))
-            retrieved_triples = list(set(processing_stats_sub_questions["retrieved_triples"]))
-            retrieved_triple_paths = list(set(processing_stats_sub_questions["retrieved_triple_paths"]))
+            retrieved_chunk_contents = list(dict.fromkeys(processing_stats_sub_questions["retrieved_chunk_contents"]))
+            retrieved_triples = list(dict.fromkeys(processing_stats_sub_questions["retrieved_triples"]))
+            retrieved_triple_paths = list(dict.fromkeys(processing_stats_sub_questions["retrieved_triple_paths"]))
 
             inited_thought = f"Original question: {original_question} " + subq_qa + f" Initial answer: {inited_answer}"
 
@@ -281,9 +287,9 @@ class MixtureOfGraphQuestionAnswerPipeline:
                     retrieved_triples.extend(triple_contents)
                     retrieved_triple_paths.extend(triple_paths)
 
-                    retrieved_chunk_contents = list(set(retrieved_chunk_contents))
-                    retrieved_triples = list(set(retrieved_triples))
-                    retrieved_triple_paths = list(set(retrieved_triple_paths))
+                    retrieved_chunk_contents = list(dict.fromkeys(retrieved_chunk_contents))
+                    retrieved_triples = list(dict.fromkeys(retrieved_triples))
+                    retrieved_triple_paths = list(dict.fromkeys(retrieved_triple_paths))
 
 
                     logger.info(f"Retrieved {len(triple_contents)} new triples, {len(chunk_contents)} new chunks, {len(triple_paths)} new triple paths")

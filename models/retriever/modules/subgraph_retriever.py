@@ -4,7 +4,6 @@ import gc
 import numpy as np
 import torch
 import faiss
-import spacy
 from typing import List, Dict, Set, Any, Optional, Tuple
 import concurrent.futures
 from pympler import asizeof
