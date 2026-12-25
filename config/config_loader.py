@@ -89,9 +89,10 @@ class ConditionalRetrievalConfig:
     entity_budget_pct: float = 45.0
     triple_budget_pct: float = 45.0
     adjacency_budget_pct: float = 1.0
-    shards_per_hub: int = 12
-    selected_shards_per_hub: int = 2
+    shards_per_hub: int = 36
+    selected_shards_per_hub: int = 6
     experts_per_round: int = 5
+    graph_priority_top_k: int = 20
 
     def __post_init__(self):
         for name in ("entity_budget_pct", "triple_budget_pct"):
@@ -101,9 +102,10 @@ class ConditionalRetrievalConfig:
         value = self.adjacency_budget_pct
         if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value < self.triple_budget_pct:
             raise ValueError("adjacency_budget_pct must be nonnegative and below triple_budget_pct")
-        for name in ("shards_per_hub", "selected_shards_per_hub", "experts_per_round"):
+        for name, minimum in (("shards_per_hub", 1), ("selected_shards_per_hub", 1),
+                              ("experts_per_round", 0), ("graph_priority_top_k", 0)):
             value = getattr(self, name)
-            if type(value) is not int or value < (0 if name == "experts_per_round" else 1):
+            if type(value) is not int or value < minimum:
                 raise ValueError(f"Invalid integer value for {name}")
         if self.selected_shards_per_hub > self.shards_per_hub:
             raise ValueError("selected_shards_per_hub cannot exceed shards_per_hub")

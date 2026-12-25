@@ -15,6 +15,7 @@ from .conditional_index import GraphPartition, row_bits, unit_vectors
 class ConditionalEvidence:
     entity_results: list
     chunk_results: list
+    priority_chunk_ids: set[str]
     activated_experts: list
     scope: dict
     phase_times: dict
@@ -251,18 +252,37 @@ class ConditionalRetriever:
         additional = self._activate(search, search.clues - hub_clues, "expert_additional")
         after_additional = perf_counter()
 
+        priority_top_k = self.settings.graph_priority_top_k
+
+        def priority_rows(hits):
+            ranked = sorted(hits, key=lambda row: (-hits[row], row))
+            return set(ranked[:priority_top_k])
+
+        priority_entities = priority_rows(search.entity_hits)
+        priority_triples = priority_rows(search.triple_hits)
         evidence = [{"entity_id": self.index.entity_ids[row]} for row in sorted(search.clues)]
         chunk_ids = set()
+        priority_chunk_ids = set()
         for row in search.entity_hits:
-            chunk_ids.update(self.index.node_sources[self.index.entity_ids[row]])
+            sources = self.index.node_sources[self.index.entity_ids[row]]
+            chunk_ids.update(sources)
+            if row in priority_entities:
+                priority_chunk_ids.update(sources)
         for row, score in search.triple_hits.items():
             evidence.append({"entity_id": self.index.triple_keys[row][0],
                              "triple": self.index.display_triple(row), "triple_similarity": score})
-            chunk_ids.update(self.index.triple_sources[row])
+            sources = self.index.triple_sources[row]
+            chunk_ids.update(sources)
+            if row in priority_triples:
+                priority_chunk_ids.update(sources)
         chunks = [{"chunk_id": chunk_id} for chunk_id in sorted(chunk_ids & self.chunk_ids)]
         stats = search.scope(sum(map(len, ranked_shards)), first, additional)
-        return ConditionalEvidence(evidence, chunks, list(dict.fromkeys(first + additional)), stats, {
-            "hubs_and_shards": after_hubs - started,
-            "first_expert_round": after_first - after_hubs,
-            "additional_expert_round": after_additional - after_first,
-        })
+        return ConditionalEvidence(
+            entity_results=evidence, chunk_results=chunks, priority_chunk_ids=priority_chunk_ids & self.chunk_ids,
+            activated_experts=list(dict.fromkeys(first + additional)), scope=stats,
+            phase_times={
+                "hubs_and_shards": after_hubs - started,
+                "first_expert_round": after_first - after_hubs,
+                "additional_expert_round": after_additional - after_first,
+            },
+        )

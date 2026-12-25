@@ -1,5 +1,5 @@
 
-from typing import List, Dict, Any
+from typing import Any, Collection, Dict, List
 import torch
 from ...utils import logger
 
@@ -16,7 +16,9 @@ class ResultsFusionEngine:
             chunk_results: Dict[str, List[Dict]],
             query_embedding,
             chunk_id2text: Dict[str, str],
-            final_top_k: int = 5
+            final_top_k: int = 5,
+            *,
+            priority_chunk_ids: Collection[str] = (),
     ) -> (List[str], List[Any]):
 
         logger.info("🔀 Starting chunk-level results fusion with query-based re-ranking...")
@@ -101,7 +103,12 @@ class ResultsFusionEngine:
 
         sorted_chunks = []
         seen_texts = set()
-        for chunk_id, score, info in sorted(chunk_scores, key=lambda hit: (-hit[1], hit[0])):
+        priority_texts = {chunk_dict[chunk_id]["chunk_text"] for chunk_id in priority_chunk_ids
+                          if chunk_id in chunk_dict}
+        ranked_chunks = sorted(chunk_scores, key=lambda hit: (
+            hit[2]["chunk_text"] not in priority_texts, -hit[1], hit[0],
+        ))
+        for chunk_id, score, info in ranked_chunks:
             if len(sorted_chunks) >= final_top_k:
                 break
             text = info["chunk_text"]

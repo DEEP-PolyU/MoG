@@ -444,6 +444,7 @@ class MixtureOfGraphRetriever:
         chunk_ids, triples, paths, _ = self.fusion_engine.fuse_results(
             source_entities, {"conditional": evidence.chunk_results}, query_tensor,
             self.chunk_id2text, self.top_k if top_k is None else top_k,
+            priority_chunk_ids=evidence.priority_chunk_ids,
         )
         finished = time.perf_counter()
         scope = evidence.scope

@@ -107,9 +107,11 @@ python main.py --config config/mog_config.yaml \
   --retrieval_mode MoGConditionalRetrieval
 ```
 
-The semantic Hub and the non-overlapping structural Hub supply entity hits. The sub-query selects semantic, structural, and Mixed shards for triple search by centroid similarity. Experts can supply either type of hit in two rounds. One-hop evidence comes from entity hits and has its own allowance within the triple budget.
+The semantic Hub and the non-overlapping structural Hub supply entity hits. Each of the semantic, structural, and Mixed families has up to 36 shards. A sub-query uses centroid similarity to select up to six shards per family for triple search. Experts can supply either type of hit in two rounds. One-hop evidence comes from entity hits and has its own allowance within the triple budget.
 
 Each retrieval call creates a fresh budget. Both rounds and any one-hop expansion share that call's limits. Subsequent sub-queries and IRCoT queries get fresh limits. The defaults in `retrieval.conditional` cap entity and triple scans separately at 45% of the full graph counts, with 1% of all triple rows reserved for adjacency visits. The entity scope also includes accepted triple endpoints. Shard centroids are counted separately from graph rows.
+
+The final ranking gives priority to passages linked to the 20 highest-scoring entity hits and the 20 highest-scoring triple hits. It orders those passages by query similarity and fills remaining positions from the other retrieved passages by the same score. Text aliases share the same priority. Set `graph_priority_top_k: 0` under `retrieval.conditional` to use passage similarity across the entire candidate pool.
 
 `MoGRetrieval` runs the original routing. Add `_irCoT-5` to the conditional mode to run IRCoT. Both modes read the same prebuilt graph and chunks. The conditional mode encodes the graph's distinct triples once into a versioned local matrix, then scores only the rows admitted to each query. The detailed QA output includes `search_scope_by_step` with scan limits, actual row counts, coverage, and the selected partitions.
 

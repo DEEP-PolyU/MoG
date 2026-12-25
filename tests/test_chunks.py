@@ -74,6 +74,23 @@ class ChunkTests(unittest.TestCase):
         self.assertEqual(chunks, ["copy", "b"])
         self.assertEqual(len(stored), 3)
 
+    def test_graph_priority_applies_to_text_aliases_and_fills_by_similarity(self):
+        engine = ResultsFusionEngine.__new__(ResultsFusionEngine)
+        scores = {"alias": 0.40, "copy": 0.70, "linked": 0.80, "dense": 0.95, "tail": 0.85}
+        engine.chunk_embedding_manager = SimpleNamespace(
+            get_chunk_embedding=lambda _key: True,
+            batch_chunk_similarity=lambda **_kwargs: scores,
+        )
+        texts = {"alias": "same passage", "copy": "same passage", "linked": "related passage",
+                 "dense": "dense match", "tail": "another dense match"}
+        candidates = {"conditional": [{"chunk_id": key} for key in texts]}
+        prioritized, _, _, _ = engine.fuse_results(
+            {}, candidates, None, texts, final_top_k=3, priority_chunk_ids={"alias", "linked"},
+        )
+        ordinary, _, _, _ = engine.fuse_results({}, candidates, None, texts, final_top_k=3)
+        self.assertEqual(prioritized, ["linked", "copy", "dense"])
+        self.assertEqual(ordinary, ["dense", "tail", "linked"])
+
     def test_batch_resume_keeps_chunk_ids_text_and_existing_nodes(self):
         corpus = self.directory / "corpus.json"
         corpus.write_text(json.dumps([

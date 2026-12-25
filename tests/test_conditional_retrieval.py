@@ -1,4 +1,5 @@
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from pathlib import Path
 import tempfile
 import unittest
@@ -133,6 +134,21 @@ class ConditionalRetrievalTests(unittest.TestCase):
         self.assertTrue(any(name.startswith("Semantic/") for name in hubs))
         self.assertTrue(any(name.startswith("Structural/") for name in hubs))
         self.assertLessEqual(scope["entity_rows_scanned"], scope["entity_row_limit"])
+
+    def test_priority_uses_existing_hits_without_changing_the_search(self):
+        enabled = ConditionalRetriever(self.index, self.hubs, self.experts,
+                                       replace(self.settings, graph_priority_top_k=1), self.chunk_ids())
+        disabled = ConditionalRetriever(self.index, self.hubs, self.experts,
+                                        replace(self.settings, graph_priority_top_k=0), self.chunk_ids())
+        query = entity_vector(6)
+        ranked = enabled.retrieve(query, 4)
+        plain = disabled.retrieve(query, 4)
+        self.assertEqual(ranked.scope, plain.scope)
+        self.assertEqual(ranked.chunk_results, plain.chunk_results)
+        self.assertEqual(plain.priority_chunk_ids, set())
+        self.assertGreater(len(ranked.priority_chunk_ids), 0)
+        self.assertLessEqual(len(ranked.priority_chunk_ids), 2)
+        self.assertLessEqual(ranked.priority_chunk_ids, {row["chunk_id"] for row in ranked.chunk_results})
 
     def test_endpoint_admission_respects_entity_limit(self):
         graph = nx.MultiDiGraph()
