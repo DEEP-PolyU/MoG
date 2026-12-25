@@ -8,6 +8,8 @@ import networkx as nx
 import numpy as np
 import os
 from ...utils import logger
+from ...utils.artifacts import atomic_writer, file_sha256, json_sha256
+from ...utils.embedding_identity import embedding_identity
 from sentence_transformers import SentenceTransformer
 
 import pickle
@@ -16,18 +18,22 @@ import torch
 
 class MixtureOfGraphHubExpertDetector:
 
-    def __init__(self, config, dataset_name: str, chunk_id2text):
+    def __init__(self, config, dataset_name: str, chunk_id2text, graph_path, chunk_digest):
         self.config = config
         self.hub_percentile = config.mixture_of_graph.hub_percentile
         self.dataset_name = dataset_name
 
-        dataset_cache_dir = os.path.join(config.output.cache_dir, dataset_name, "entity_embeddings")
-        os.makedirs(dataset_cache_dir, exist_ok=True)
-        self.embeddings_cache_file = os.path.join(dataset_cache_dir, "entity_embeddings.pkl")
-
         self.chunk_id2text = chunk_id2text
         model_name = config.embeddings.model_name if hasattr(config, 'embeddings') else 'all-MiniLM-L6-v2'
         self.qa_encoder = SentenceTransformer(model_name)
+        key = json_sha256({
+            "format": 1,
+            "graph_sha256": file_sha256(graph_path),
+            "chunks_sha256": chunk_digest,
+            "encoder": embedding_identity(model_name, self.qa_encoder),
+        })
+        dataset_cache_dir = os.path.join(config.output.cache_dir, "construction", key, dataset_name)
+        self.embeddings_cache_file = os.path.join(dataset_cache_dir, "entity_embeddings.pkl")
         logger.info(f"SubGraphDetector initialized with encoder: {model_name}")
 
         self.entity_embeddings = {}
@@ -364,7 +370,7 @@ class MixtureOfGraphHubExpertDetector:
                 'embeddings': self.entity_embeddings,
                 'contents': self.entity_contents
             }
-            with open(self.embeddings_cache_file, 'wb') as f:
+            with atomic_writer(self.embeddings_cache_file, 'wb') as f:
                 pickle.dump(cache_data, f)
             logger.warning(f" Saved entity embeddings to {self.embeddings_cache_file}")
         except Exception as e:

@@ -192,11 +192,12 @@ class GraphIOUtils:
             return ', '.join(f"{k}: {v}" for k, v in sorted(item.items()))
         return str(item)
     def load_graph_from_json(self, input_path: str) -> nx.MultiDiGraph:
-        graph = nx.MultiDiGraph()
-
         with open(input_path, 'r', encoding='utf-8') as f:
             data = json.load(f)
+        return self.graph_from_data(data)
 
+    def graph_from_data(self, data) -> nx.MultiDiGraph:
+        graph = nx.MultiDiGraph()
         if isinstance(data, list):
             relationships = data
             graph_attributes = {}
@@ -206,7 +207,7 @@ class GraphIOUtils:
             for key, value in graph_attributes.items():
                 graph.graph[key] = value
         else:
-            raise ValueError(f"❌ Unsupported JSON structure in {input_path}: expected list or dict")
+            raise ValueError("Expected graph JSON containing a list or dictionary")
 
         added_nodes = set()
 
@@ -323,7 +324,7 @@ class GraphIOUtils:
         logger.warning(
             f"ID assignment completed. Preserved {sum(1 for old, new in id_mapping.items() if old == new)} subGraph nodes.")
 
-        graph_path = f"{self.graphs_processing_dir}/{self.dataset_name}_preprocessing.json"
+        graph_path = self.preprocessing_graph_path
         self.save_graph_to_json(graph_with_ids, graph_path)
 
         metadata = {
@@ -345,8 +346,12 @@ class GraphIOUtils:
         logger.warning(f"  - Nodes: {metadata['nodes_count']}, Edges: {metadata['edges_count']}")
 
 
-    def load_preprocessed_graph(self) -> Tuple[nx.MultiDiGraph, int]:
-        graph_path = f"{self.graphs_processing_dir}/{self.dataset_name}_preprocessing.json"
+    @property
+    def preprocessing_graph_path(self):
+        return os.path.join(self.graphs_processing_dir, f"{self.dataset_name}_preprocessing.json")
+
+    def load_preprocessed_graph(self) -> nx.MultiDiGraph:
+        graph_path = self.preprocessing_graph_path
 
         if not os.path.exists(graph_path):
             raise FileNotFoundError(f"Preprocessing graph not found: {graph_path}")

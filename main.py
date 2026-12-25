@@ -4,7 +4,6 @@ import json_repair
 import time
 import argparse
 import os
-import shutil
 
 os.environ['OMP_NUM_THREADS'] = '1'
 os.environ['MKL_NUM_THREADS'] = '1'
@@ -77,56 +76,29 @@ def setup_environment(config: ConfigManager):
     logger.info(f"Retriever enabled: {config.triggers.retrieve_trigger}")
 
 
-def clear_faiss_cache(dataset_name: str, config, clear_entityAndChunks_embedding=False) -> None:
-    if clear_entityAndChunks_embedding:
-        faiss_cache_dir = f"{config.output.cache_dir}/{dataset_name}"
-    else:
-        faiss_cache_dir = f"{config.output.cache_dir}/{dataset_name}/{config.output.hub_path_name}"
-
-    if not os.path.exists(faiss_cache_dir):
-        os.makedirs(faiss_cache_dir, exist_ok=True)
-        logger.info(f"FAISS cache directory did not exist, created: {faiss_cache_dir}")
-        return
-
-    shutil.rmtree(faiss_cache_dir)
-    logger.info(f"Cleared FAISS cache directory: {faiss_cache_dir}")
-    os.makedirs(faiss_cache_dir, exist_ok=True)
-
-
-
 def graph_construction(config, datasets, construction_mode="MoGBuild", retrieval_trigger=False):
-    from models.constructor import mixture_of_graph_construction
+    from pathlib import Path
 
-    if config.triggers.constructor_trigger:
-        logger.info(f"Starting knowledge graph construction in {construction_mode} mode...")
+    from filelock import FileLock
+    from models.constructor.mixture_of_graph_construction import MixtureOfGraphConstructor
 
-        for dataset in datasets:
-            dataset_config = config.get_dataset_config(dataset, retrieval_trigger)
-            logger.info(f"Building knowledge graph for dataset: {dataset}")
-
-            logger.info("Graph construction mode: clearing FAISS and graph caches...")
-
-
-            logger.info("Builder for knowledge graph construction initialized")
-            builder = mixture_of_graph_construction.MixtureOfGraphConstructor(
-                dataset,
-                config=config,
-                construction_mode=construction_mode,
-            )
+    if not config.triggers.constructor_trigger:
+        return
+    logger.info(f"Starting graph construction in {construction_mode} mode")
+    lock_dir = Path(config.output.checkpoints_dir)
+    lock_dir.mkdir(parents=True, exist_ok=True)
+    for dataset in datasets:
+        dataset_config = config.get_dataset_config(dataset, retrieval_trigger)
+        with FileLock(str(lock_dir / f"{dataset}.build.lock")):
+            builder = MixtureOfGraphConstructor(dataset, config, construction_mode)
             if "MoGBuild" in construction_mode:
-                logger.warning(f"Running subGraph detection experiment with Mixture-of-Graph")
                 builder.build_preprocessed_knowledge_graph(dataset_config.corpus_path)
                 builder.mog_subGraph_detection("Mixture-of-Graph")
-                clear_faiss_cache(dataset, config, clear_entityAndChunks_embedding = False)
             elif "KGPreprocess" in construction_mode:
-                logger.warning("Preprocessing: Building and saving knowledge graph...")
                 builder.build_preprocessed_knowledge_graph(dataset_config.corpus_path)
-                clear_faiss_cache(dataset, config, clear_entityAndChunks_embedding= True)
             else:
-                logger.info("Error experiment-mode...")
-
-            logger.info(f"Successfully built knowledge graph for {dataset}")
-    return
+                raise ValueError(f"Unsupported construction mode: {construction_mode}")
+            logger.info(f"Built knowledge graph for {dataset}")
 
 
 def retrieval(config, datasets, resume_from=None, sample=None, retrieval_mode="rP-ETC_scoreAct_iterSubQ_rMOG"):

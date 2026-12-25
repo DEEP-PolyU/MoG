@@ -69,7 +69,7 @@ huggingface-cli download noel7Y/mog-graphrag \
   --repo-type dataset --local-dir . --local-dir-use-symlinks False
 ```
 
-> With `output/` downloaded you can **skip construction** and jump straight to retrieval and QA to reproduce the answers.
+The prebuilt graphs and chunk files can be used for retrieval and QA. The first run builds a versioned local index for the selected graph, chunk store, and embedding model. Keep graph and chunk files from the same release.
 
 ## Quick Start
 
@@ -97,7 +97,15 @@ python main.py --config config/mog_config.yaml \
   --datasets demo --construction_mode MoGBuild --retrieval_mode MoGRetrieval_irCoT-5
 ```
 
-If you downloaded the HF `output/` folder, **only step 3 (or 3') is needed**.
+For the prebuilt release shown above, use `--construction_mode MoGBuild_maxE50` in step 3 or 3' to match the release directory. Construction is enabled by the explicit overrides in steps 1 and 2.
+
+## Run outputs and resume
+
+By default, each QA run writes a new result and retrieval file under `output/<project>/results/<construction_mode>/hub_<percentile>/`. Each run also records its code revision, input fingerprints and model settings.
+
+Pass `--resume /path/to/run_results.jsonl` for one dataset to resume a compatible run. Keep its `*_run.json` manifest and paired file in `retrieved_contents/`. MoG copies complete question records into the new run and recomputes totals from those records. The published historical JSONL files remain readable as result data.
+
+Graph construction writes chunk text as JSONL with stable IDs. Retrieval also reads the published legacy text files, including multiline passages. New graphs record a checksum for their chunk store. Use a separate output directory for a fresh build when keeping an earlier graph available for comparison.
 
 
 ## Main Results (DeepSeek-V3)

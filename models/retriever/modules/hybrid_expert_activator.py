@@ -5,7 +5,7 @@ from collections import defaultdict
 import torch
 
 
-from ...utils import logger, LLMCompletionCall
+from ...utils import logger
 
 
 class HybridExpertActivator:
@@ -29,7 +29,6 @@ class HybridExpertActivator:
         self.device = device
         self.max_activated_experts = max_activated_experts
         self.chunk_id2text = chunk_id2text
-        self.llm_client = LLMCompletionCall(config.output.results_dir)
 
         logger.info(f"🎯 Initialized HybridExpertActivator")
 

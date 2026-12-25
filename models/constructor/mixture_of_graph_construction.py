@@ -29,7 +29,7 @@ class MixtureOfGraphConstructor:
         self.lock = threading.Lock()
         self.all_chunks = {}
         self.chunk_id2text = {}
-        self.chunk_file = None
+        self.chunk_digest = None
 
         self.chunk_manager = ChunkManager(config, dataset_name, config.construction.datasets_no_chunk)
         self.graph_IO = GraphIOUtils(dataset_name, config)
@@ -38,7 +38,10 @@ class MixtureOfGraphConstructor:
 
     def mog_subGraph_detection(self, name=""):
         started = time.monotonic()
-        detector = MixtureOfGraphHubExpertDetector(self.config, self.dataset_name, self.chunk_id2text)
+        detector = MixtureOfGraphHubExpertDetector(
+            self.config, self.dataset_name, self.chunk_id2text,
+            self.graph_IO.preprocessing_graph_path, self.chunk_digest,
+        )
         detector._run_mixture_of_graph_algorithm(self.graph, self.construction_mode)
         elapsed = time.monotonic() - started
         self.experiment_manager.save_mog_metadata(self.graph, elapsed)
@@ -132,10 +135,10 @@ class MixtureOfGraphConstructor:
     def build_preprocessed_knowledge_graph(self, corpus):
         if "MoGBuild" in self.construction_mode:
             self.graph = self.graph_IO.load_preprocessed_graph()
-            self.chunk_file, self.chunk_id2text = read_graph_chunks(
+            chunk_file, self.chunk_id2text, self.chunk_digest = read_graph_chunks(
                 self.config.output.chunks_dir, self.dataset_name, self.graph.graph.get("metadata", {}),
             )
-            logger.info(f"Loaded {len(self.chunk_id2text)} passages from {self.chunk_file}")
+            logger.info(f"Loaded {len(self.chunk_id2text)} passages from {chunk_file}")
             return
 
         with open(corpus, encoding="utf-8") as stream:

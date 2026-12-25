@@ -1,4 +1,5 @@
 
+import hashlib
 import json
 import networkx as nx
 from typing import Dict, List, Optional, Tuple, Any
@@ -19,8 +20,11 @@ class GraphDataLoader:
         logger.info(f"Loading graph data from: {self.json_path}")
 
         try:
-            with open(self.json_path, 'r', encoding='utf-8') as f:
-                self.raw_data = json.load(f)
+            with open(self.json_path, "rb") as f:
+                data = f.read()
+            self.sha256 = hashlib.sha256(data).hexdigest()
+            self.raw_data = json.loads(data)
+            del data
         except FileNotFoundError:
             logger.error(f"File not found: {self.json_path}")
             raise
@@ -28,7 +32,14 @@ class GraphDataLoader:
             logger.error(f"Invalid JSON format in {self.json_path}: {e}")
             raise
 
-        self.graph = self.graph_IO.load_graph_from_json(self.json_path)
+        if not isinstance(self.raw_data, dict):
+            raise ValueError("MoG retrieval requires a graph with subgraph metadata")
+        mixture = self.raw_data.get("mixture_of_graph") or {}
+        subgraphs = mixture.get("subGraphs", mixture.get("communities"))
+        if not isinstance(subgraphs, dict) or not subgraphs:
+            raise ValueError("No hub and expert membership found in the graph metadata")
+        self.raw_data["mixture_of_graph"] = {**mixture, "subGraphs": subgraphs}
+        self.graph = self.graph_IO.graph_from_data(self.raw_data)
         logger.info(f"✅ Graph loaded: {self.graph.number_of_nodes()} nodes, "
                    f"{self.graph.number_of_edges()} edges")
 
@@ -78,7 +89,7 @@ class GraphDataLoader:
         all_comms = mog.get('subGraphs', {})
 
         for key, value in all_comms.items():
-            if key.startswith('shared_'):
+            if key.lower().startswith('shared_'):
                 label_comm = 'shared_subGraph'
             else:
                 label_comm = 'expert_subGraph'

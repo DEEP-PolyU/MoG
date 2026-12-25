@@ -13,7 +13,9 @@ from .retrieval_utils import GraphDataLoader, SubGraphDataAdapter
 from .faiss_embedding import EntityEmbeddingManager, EmbeddingUtils, ChunkEmbeddingManager
 
 from ..utils import logger
+from ..utils.artifacts import json_sha256
 from ..utils.chunk_store import read_graph_chunks
+from ..utils.embedding_identity import embedding_identity
 
 import os
 
@@ -70,14 +72,22 @@ class MixtureOfGraphRetriever:
 
         mog_data = self.metadata.get('mixture_of_graph', {})
         logger.warning(mog_data["subGraphs"].keys())
-        self.chunk_file, self.chunk_id2text = read_graph_chunks(
+        self.chunk_file, self.chunk_id2text, chunk_digest = read_graph_chunks(
             self.chunks_dir, self.dataset_name, self.metadata["metadata"],
         )
         logger.info(f"Loaded {len(self.chunk_id2text)} chunks from {self.chunk_file}")
+        self.index_inputs = {
+            "graph_sha256": self.data_loader.sha256,
+            "chunks_sha256": chunk_digest,
+            "encoder": embedding_identity(model_name, self.qa_encoder),
+            "format": 1,
+        }
+        self.cache_dir = os.path.join(self.cache_dir or config.output.cache_dir,
+                                      "retrieval", json_sha256(self.index_inputs))
 
         logger.info("🚀 Initializing EntityEmbeddingManager...")
 
-        dataset_cache_dir = os.path.join(cache_dir, dataset_name, "entity_embeddings")
+        dataset_cache_dir = os.path.join(self.cache_dir, dataset_name, "entity_embeddings")
         self.entity_embedding_manager = EntityEmbeddingManager(
             graph=self._graph,
             qa_encoder=self.qa_encoder,
@@ -87,7 +97,7 @@ class MixtureOfGraphRetriever:
 
         logger.warning("🚀 Initializing ChunkEmbeddingManager...")
 
-        dataset_cache_dir = os.path.join(cache_dir, dataset_name, "chunk_embeddings")
+        dataset_cache_dir = os.path.join(self.cache_dir, dataset_name, "chunk_embeddings")
         self.chunk_embedding_manager = ChunkEmbeddingManager(
             qa_encoder=self.qa_encoder,
             chunk_id2text=self.chunk_id2text,
@@ -549,7 +559,7 @@ class MixtureOfGraphRetriever:
 
         max_workers = min(
             len(activated_experts),
-            os.cpu_count() // 3,
+            max(1, (os.cpu_count() or 1) // 3),
             8
         )
         with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
@@ -618,7 +628,7 @@ class MixtureOfGraphRetriever:
             logger.warning(f"🔄 esActEs mode activated additional experts: {filtered_esActEs}")
             max_workers = min(
                 len(filtered_esActEs),
-                os.cpu_count() // 3,
+                max(1, (os.cpu_count() or 1) // 3),
                 8
             )
             with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:

@@ -25,3 +25,4 @@ faiss-cpu==1.12.0
 # Utilities
 psutil==7.1.2
 Pympler==1.1
+filelock>=3.13

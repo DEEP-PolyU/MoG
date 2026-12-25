@@ -18,17 +18,18 @@ def build_run_manifest(config, retriever, qa_pairs, schema_path, decomposer, gen
     chunk_path = getattr(retriever, "chunk_file", None)
     if chunk_path is None:
         chunk_path = Path(retriever.chunks_dir) / f"{retriever.dataset_name}.txt"
+    index_inputs = getattr(retriever, "index_inputs", {})
     return {
         "version": source_version(root),
         "settings_sha256": json_sha256({key: effective[key] for key in (
             "retrieval", "embeddings", "mixture_of_graph", "evaluation", "prompts",
         )}),
         "inputs": {
-            "graph_sha256": file_sha256(retriever.data_loader.json_path),
-            "chunks_sha256": file_sha256(chunk_path),
+            "graph_sha256": index_inputs.get("graph_sha256") or file_sha256(retriever.data_loader.json_path),
+            "chunks_sha256": index_inputs.get("chunks_sha256") or file_sha256(chunk_path),
             "schema_sha256": file_sha256(schema_path),
             "questions_sha256": json_sha256(qa_pairs),
-            "index_inputs": getattr(retriever, "index_inputs", None),
+            "index_inputs": index_inputs,
         },
         "models": {
             "decomposer": _model_identity(decomposer),

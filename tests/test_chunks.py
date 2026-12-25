@@ -47,6 +47,20 @@ class ChunkTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "does not match"):
             read_graph_chunks(self.directory, "demo", meta)
 
+    def test_invalid_extraction_does_not_publish_artifacts(self):
+        config = ConfigManager(construction_mode="KGPreprocess", overrides={
+            "output": {"base_dir": str(self.directory)},
+        })
+        corpus = self.directory / "empty_extraction.json"
+        corpus.write_text('[{"idx": 1, "text": "A document"}]', encoding="utf-8")
+        builder = MixtureOfGraphConstructor("demo", config, "KGPreprocess")
+        with patch("models.constructor.construction_utils.llm_processor_construction.LLMCompletionCall",
+                   return_value=SimpleNamespace(call_api=lambda _prompt: "[]")):
+            with self.assertRaisesRegex(RuntimeError, "failed"):
+                builder.build_preprocessed_knowledge_graph(corpus)
+        self.assertFalse(builder.chunk_manager.chunks_file.exists())
+        self.assertFalse(Path(builder.graph_IO.preprocessing_graph_path).exists())
+
     def test_fusion_deduplicates_before_truncation(self):
         engine = ResultsFusionEngine.__new__(ResultsFusionEngine)
         scores = {"a": 0.94, "copy": 0.99, "b": 0.90}
@@ -100,7 +114,7 @@ class ChunkTests(unittest.TestCase):
         self.assertEqual(seen, [True, False, False])
         self.assertEqual(graph.number_of_nodes(), 4)
         self.assertEqual(graph.number_of_edges(), 2)
-        _, chunks = read_graph_chunks(config.output.chunks_dir, "demo", graph.graph["metadata"])
+        _, chunks, _ = read_graph_chunks(config.output.chunks_dir, "demo", graph.graph["metadata"])
         self.assertCountEqual(chunks.values(), ["Alpha first\nsecond line", "Beta second"])
 
 

@@ -1,14 +1,16 @@
 
 import os
-import gc
+from pathlib import Path
+import pickle
 import numpy as np
 import torch
 import faiss
 from typing import List, Dict, Set, Any, Optional, Tuple
 import concurrent.futures
-from pympler import asizeof
+from filelock import FileLock
 
 from ...utils import logger
+from ...utils.artifacts import atomic_writer, json_sha256
 from ...utils.provenance import node_source_chunks
 from ..faiss_embedding import FAISSUtils
 
@@ -40,7 +42,6 @@ class SubgraphRetriever:
         self.entity_index = None
         self.entity_map = {}
         self.triple_index = None
-        self.chunk_index = None
         self.triple_map = {}
         self.triple_embeddings = None
         self.entity2idx_map = {}
@@ -54,16 +55,7 @@ class SubgraphRetriever:
         if self.cache_dir:
             logger.info(f"   - Cache directory: {self.cache_dir}")
 
-        if self.subgraph_nodes and not self._load_faiss_indices_from_cache():
-            self._build_entity_faiss_index()
-            logger.info(f"✅ Entity faiss built successfully for '{self.subgraph_name}'")
-            self._build_triple_faiss_index()
-            logger.info(f"✅ Triple faiss built successfully for '{self.subgraph_name}'")
-            if self.cache_dir:
-                self._save_faiss_indices_to_cache()
-                logger.info(f"✅ Cache saved successfully for '{self.subgraph_name}'")
-        size_gb = asizeof.asizeof(self.entity_index) / (1024 ** 3)
-        logger.info(f"✅ SubgraphRetriever '{subgraph_name}' initialized")
+        self.reload_indices()
 
     def _build_entity_faiss_index(self):
         logger.info(f"🔨 Building entity FAISS index for '{self.subgraph_name}'...")
@@ -72,7 +64,7 @@ class SubgraphRetriever:
         subgraph_entity_map = {}
 
         idx = 0
-        for entity_id in self.subgraph_nodes:
+        for entity_id in sorted(self.subgraph_nodes):
             embedding = self.entity_embedding_manager.get_entity_embedding(entity_id)
             if embedding is not None:
                 subgraph_embeddings.append(embedding.cpu().numpy())
@@ -302,185 +294,100 @@ class SubgraphRetriever:
         return list(entity_hits.values()), list(chunk_hits.values())
 
 
-    def _compute_nodes_hash(self) -> str:
-        import hashlib
-        nodes_str = '|'.join(sorted(self.subgraph_nodes))
-        return hashlib.md5(nodes_str.encode()).hexdigest()[:16]
+    def _compute_nodes_hash(self):
+        return json_sha256(sorted(self.subgraph_nodes))
 
-    def _get_cache_paths(self) -> Dict[str, str]:
-        if not self.cache_dir:
-            return {}
+    def _get_cache_paths(self):
+        name = self.subgraph_name.replace("/", "_").replace("\\", "_")
+        base = Path(self.cache_dir)
+        return {key: base / f"{name}_{suffix}" for key, suffix in {
+            "entity_index": "entity.faiss", "entity_map": "entity_map.pkl",
+            "triple_index": "triple.faiss", "triple_map": "triple_map.pkl",
+            "triple_embeddings": "triple_embeddings.npy", "triple2idx_map": "triple2idx_map.pkl",
+            "metadata": "metadata.pkl",
+        }.items()}
 
-        safe_name = self.subgraph_name.replace('/', '_').replace('\\', '_')
-        return {
-            'entity_index': os.path.join(self.cache_dir, f"{safe_name}_entity.faiss"),
-            'entity_map': os.path.join(self.cache_dir, f"{safe_name}_entity_map.pkl"),
-            'triple_index': os.path.join(self.cache_dir, f"{safe_name}_triple.faiss"),
-            'triple_map': os.path.join(self.cache_dir, f"{safe_name}_triple_map.pkl"),
-            'metadata': os.path.join(self.cache_dir, f"{safe_name}_metadata.pkl"),
-            'triple_embeddings': os.path.join(self.cache_dir, f"{safe_name}_triple_embeddings.npy"),
-            'triple2idx_map': os.path.join(self.cache_dir, f"{safe_name}_triple2idx_map.pkl"),
-            'entity2idx_map': os.path.join(self.cache_dir, f"{safe_name}_entity2idx_map.pkl"),
-        }
-
-    def _load_faiss_indices_from_cache(self) -> bool:
-        if not self.cache_dir:
+    def _load_faiss_indices_from_cache(self, paths):
+        if not paths["metadata"].is_file():
             return False
-
-        cache_paths = self._get_cache_paths()
-
-        if not os.path.exists(cache_paths['entity_index']) or \
-           not os.path.exists(cache_paths['entity_map']) or \
-           not os.path.exists(cache_paths['metadata']):
-            logger.debug(f"Cache not found for '{self.subgraph_name}'")
-            return False
-
         try:
-            import pickle
-            with open(cache_paths['metadata'], 'rb') as f:
-                cached_metadata = pickle.load(f)
-
-            if cached_metadata.get('subgraph_nodes_hash') != self.cache_metadata['subgraph_nodes_hash']:
-                logger.warning(f"Cache invalid for '{self.subgraph_name}': nodes changed")
+            with paths["metadata"].open("rb") as stream:
+                metadata = pickle.load(stream)
+            if metadata.get("subgraph_nodes_hash") != self.cache_metadata["subgraph_nodes_hash"]:
                 return False
 
-            logger.info(f"📦 Loading entity FAISS index from cache for '{self.subgraph_name}'...")
-            self.entity_index = faiss.read_index(cache_paths['entity_index'])
-            with open(cache_paths['entity_map'], 'rb') as f:
-                self.entity_map = pickle.load(f)
+            entity_index = faiss.read_index(str(paths["entity_index"]))
+            with paths["entity_map"].open("rb") as stream:
+                entity_map = pickle.load(stream)
+            if entity_index.ntotal != len(entity_map):
+                raise ValueError("Entity index and row map differ in size")
 
-            logger.info(f"✅ Loaded entity index: {len(self.entity_map)} entities")
-
-            logger.info(f"📦 Loading triple FAISS index from cache for '{self.subgraph_name}'...")
-            self.triple_index = faiss.read_index(cache_paths['triple_index'])
-
-            with open(cache_paths['triple_map'], 'rb') as f:
-                self.triple_map = pickle.load(f)
-
-            logger.info(f"✅ Loaded triple index: {len(self.triple_map)} triples")
-
-            triple_emb_path = cache_paths['triple_embeddings']
-            if os.path.exists(triple_emb_path):
-                self.triple_embeddings = np.load(triple_emb_path)
-            else:
-                logger.warning(f"Triple embeddings file not found: {triple_emb_path}")
-                self.triple_embeddings = None
-
-            triple2idx_map_path = cache_paths['triple2idx_map']
-            if os.path.exists(triple2idx_map_path):
-                with open(triple2idx_map_path, 'rb') as f:
-                    self.triple2idx_map = pickle.load(f)
-            else:
-                logger.warning(f"triple2idx_map file not found: {triple2idx_map_path}")
-                self.triple2idx_map = {}
-
-            entity2idx_map_path = cache_paths['entity2idx_map']
-            if os.path.exists(entity2idx_map_path):
-                with open(entity2idx_map_path, 'rb') as f:
-                    self.entity2idx_map = pickle.load(f)
-            else:
-                logger.warning(f"entity2idx_map file not found: {entity2idx_map_path}")
-                self.entity2idx_map = {}
-
-            logger.info(f"✅ Cache loaded successfully for '{self.subgraph_name}'")
-            return True
-
-        except Exception as e:
-            logger.warning(f"Failed to load cache for '{self.subgraph_name}': {e}")
+            triple_index, triple_map, triple_embeddings, triple_to_index = None, {}, None, {}
+            if metadata["has_triples"]:
+                triple_index = faiss.read_index(str(paths["triple_index"]))
+                with paths["triple_map"].open("rb") as stream:
+                    triple_map = pickle.load(stream)
+                with paths["triple2idx_map"].open("rb") as stream:
+                    triple_to_index = pickle.load(stream)
+                triple_embeddings = np.load(paths["triple_embeddings"], allow_pickle=False)
+                if (triple_index.ntotal != len(triple_map)
+                        or triple_embeddings.shape != (triple_index.ntotal, triple_index.d)):
+                    raise ValueError("Triple index, vectors and row map differ in size")
+        except (OSError, ValueError, EOFError, KeyError, RuntimeError, pickle.UnpicklingError) as exc:
+            logger.warning(f"Rebuilding incomplete cache for {self.subgraph_name} ({exc})")
             return False
 
-    def _save_faiss_indices_to_cache(self):
-        if not self.cache_dir:
-            return
+        self.entity_index, self.entity_map = entity_index, entity_map
+        self.entity2idx_map = {value: index for index, value in entity_map.items()}
+        self.triple_index, self.triple_map = triple_index, triple_map
+        self.triple_embeddings, self.triple2idx_map = triple_embeddings, triple_to_index
+        logger.info(f"Loaded cached indices for {self.subgraph_name}")
+        return True
 
-        cache_paths = self._get_cache_paths()
+    @staticmethod
+    def _write_faiss(index, path):
+        if hasattr(faiss, "GpuIndex") and isinstance(index, faiss.GpuIndex):
+            index = faiss.index_gpu_to_cpu(index)
+        faiss.write_index(index, str(path))
 
-        try:
-            import pickle
-
-            logger.debug(f"💾 Saving entity FAISS index to cache for '{self.subgraph_name}'...")
-            faiss.write_index(self.entity_index, cache_paths['entity_index'])
-
-            with open(cache_paths['entity_map'], 'wb') as f:
-                pickle.dump(self.entity_map, f)
-
-            if self.entity2idx_map is not None:
-                with open(cache_paths['entity2idx_map'], 'wb') as f:
-                    pickle.dump(self.entity2idx_map, f)
-            if self.triple_index is not None:
-                logger.debug(f"💾 Saving triple FAISS index to cache for '{self.subgraph_name}'...")
-                faiss.write_index(self.triple_index, cache_paths['triple_index'])
-
-                with open(cache_paths['triple_map'], 'wb') as f:
-                    pickle.dump(self.triple_map, f)
-            if self.triple_embeddings is not None:
-                np.save(cache_paths['triple_embeddings'], self.triple_embeddings)
-
-            if self.triple2idx_map is not None:
-                with open(cache_paths['triple2idx_map'], 'wb') as f:
-                    pickle.dump(self.triple2idx_map, f)
-            if self.chunk_index is not None:
-                logger.debug(f"💾 Saving chunk FAISS index to cache for '{self.subgraph_name}'...")
-                faiss.write_index(self.chunk_index, cache_paths['chunk_index'])
-
-                with open(cache_paths['chunk_map'], 'wb') as f:
-                    pickle.dump(self.chunk_map, f)
-            with open(cache_paths['metadata'], 'wb') as f:
-                pickle.dump(self.cache_metadata, f)
-
-            logger.debug(f"✅ Cache saved for '{self.subgraph_name}'")
-
-        except Exception as e:
-            logger.warning(f"Failed to save cache for '{self.subgraph_name}': {e}")
+    def _save_faiss_indices_to_cache(self, paths):
+        paths["metadata"].unlink(missing_ok=True)
+        self._write_faiss(self.entity_index, paths["entity_index"])
+        with atomic_writer(paths["entity_map"], "wb") as stream:
+            pickle.dump(self.entity_map, stream)
+        if self.triple_index is not None:
+            self._write_faiss(self.triple_index, paths["triple_index"])
+            for key, value in (("triple_map", self.triple_map), ("triple2idx_map", self.triple2idx_map)):
+                with atomic_writer(paths[key], "wb") as stream:
+                    pickle.dump(value, stream)
+            with atomic_writer(paths["triple_embeddings"], "wb") as stream:
+                np.save(stream, self.triple_embeddings)
+        with atomic_writer(paths["metadata"], "wb") as stream:
+            pickle.dump({**self.cache_metadata, "has_triples": self.triple_index is not None}, stream)
 
     def release_memory(self):
-        logger.debug(f"🗑️  Releasing memory for '{self.subgraph_name}'")
-
-        if self.entity_index is not None:
-            del self.entity_index
-            self.entity_index = None
-
-        if self.triple_index is not None:
-            del self.triple_index
-            self.triple_index = None
-
-        if self.chunk_index is not None:
-            del self.chunk_index
-            self.chunk_index = None
-
+        self.entity_index = None
+        self.triple_index = None
+        self.triple_embeddings = None
         self.entity_map.clear()
+        self.entity2idx_map.clear()
         self.triple_map.clear()
-        if hasattr(self, 'triple_embeddings'):
-            del self.triple_embeddings
-            self.triple_embeddings = None
-        if hasattr(self, 'entity2idx_map'):
-            self.entity2idx_map.clear()
-        if hasattr(self, 'triple2idx_map'):
-            self.triple2idx_map.clear()
-        if hasattr(self, 'subgraph_nodes'):
-            self.subgraph_nodes.clear()
+        self.triple2idx_map.clear()
 
-        import gc
-        gc.collect()
-
-        logger.debug(f"✅ Memory released for '{self.subgraph_name}'")
-
-    def is_memory_loaded(self) -> bool:
+    def is_memory_loaded(self):
         return self.entity_index is not None
 
     def reload_indices(self):
-        if self.is_memory_loaded():
-            logger.debug(f"Indices for '{self.subgraph_name}' already loaded, skipping reload")
+        if self.is_memory_loaded() or not self.subgraph_nodes:
             return
-
-        logger.info(f"🔄 Reloading FAISS indices for '{self.subgraph_name}'...")
-
-        if not self._load_faiss_indices_from_cache():
-            logger.info(f"  Cache not available, rebuilding indices...")
+        if not self.cache_dir:
             self._build_entity_faiss_index()
             self._build_triple_faiss_index()
-            if self.cache_dir:
-                self._save_faiss_indices_to_cache()
+            return
 
-        logger.info(f"✅ Indices reloaded for '{self.subgraph_name}'")
-
+        paths = self._get_cache_paths()
+        with FileLock(str(paths["metadata"]) + ".lock"):
+            if not self._load_faiss_indices_from_cache(paths):
+                self._build_entity_faiss_index()
+                self._build_triple_faiss_index()
+                self._save_faiss_indices_to_cache(paths)

@@ -1,8 +1,9 @@
 """Read published text caches and write unambiguous chunk records."""
+from io import TextIOWrapper
 import json
 from pathlib import Path
 
-from .artifacts import atomic_writer, file_sha256
+from .artifacts import atomic_writer, stream_sha256
 
 
 def resolve_chunk_file(directory, dataset, prefer_legacy=False):
@@ -16,9 +17,13 @@ def resolve_chunk_file(directory, dataset, prefer_legacy=False):
 def read_graph_chunks(directory, dataset, metadata):
     expected = metadata.get("chunk_store_sha256")
     path = resolve_chunk_file(directory, dataset, prefer_legacy=expected is None)
-    if expected is not None and file_sha256(path) != expected:
-        raise ValueError(f"Chunk store {path} does not match the graph version")
-    return path, read_chunks(path)
+    with path.open("rb") as binary:
+        checksum = stream_sha256(binary)
+        if expected is not None and checksum != expected:
+            raise ValueError(f"Chunk store {path} does not match the graph version")
+        binary.seek(0)
+        with TextIOWrapper(binary, encoding="utf-8") as stream:
+            return path, _read_chunks(stream, path), checksum
 
 
 def _legacy_records(stream):
@@ -48,15 +53,19 @@ def _json_records(stream):
 
 def read_chunks(path):
     path = Path(path)
-    chunks = {}
     with path.open(encoding="utf-8") as stream:
-        records = _json_records(stream) if path.suffix == ".jsonl" else _legacy_records(stream)
-        for chunk_id, text in records:
-            if not isinstance(chunk_id, str) or not chunk_id or not isinstance(text, str):
-                raise ValueError(f"Invalid chunk record in {path}")
-            if chunk_id in chunks and chunks[chunk_id] != text:
-                raise ValueError(f"Conflicting text for chunk {chunk_id} in {path}")
-            chunks[chunk_id] = text
+        return _read_chunks(stream, path)
+
+
+def _read_chunks(stream, path):
+    chunks = {}
+    records = _json_records(stream) if path.suffix == ".jsonl" else _legacy_records(stream)
+    for chunk_id, text in records:
+        if not isinstance(chunk_id, str) or not chunk_id or not isinstance(text, str):
+            raise ValueError(f"Invalid chunk record in {path}")
+        if chunk_id in chunks and chunks[chunk_id] != text:
+            raise ValueError(f"Conflicting text for chunk {chunk_id} in {path}")
+        chunks[chunk_id] = text
     return chunks
 
 

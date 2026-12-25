@@ -23,7 +23,7 @@ class DocumentProcessor:
 
         parsed_response = self.llm_processor.validate_and_parse_llm_response(prompt, llm_response, None)
         if not parsed_response:
-            return
+            raise ValueError("Knowledge extraction returned no structured record")
 
         extracted_attr = parsed_response.get("attributes", {})
         extracted_triples = parsed_response.get("triples", [])

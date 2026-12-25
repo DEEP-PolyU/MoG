@@ -1,6 +1,5 @@
 
 from typing import List, Dict, Any
-from sentence_transformers import SentenceTransformer
 import torch
 from ...utils import logger
 
@@ -9,8 +8,6 @@ class ResultsFusionEngine:
         self.config = config
         self.chunk_embedding_manager = chunk_embedding_manager
         self.entity_embedding_manager = entity_embedding_manager
-        model_name = config.embeddings.model_name if config else 'all-MiniLM-L6-v2'
-        self.qa_encoder = SentenceTransformer(model_name)
         logger.info("🔀 Initialized ResultsFusionEngine")
 
     def fuse_results(

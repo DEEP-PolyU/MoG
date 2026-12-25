@@ -13,6 +13,7 @@ import pickle
 
 
 from ...utils import logger
+from ...utils.artifacts import atomic_writer
 
 class EntityEmbeddingManager:
     def __init__(
@@ -76,7 +77,7 @@ class EntityEmbeddingManager:
                 'embeddings': self.entity_embeddings,
                 'contents': self.entity_contents
             }
-            with open(self.embeddings_cache_file, 'wb') as f:
+            with atomic_writer(self.embeddings_cache_file, 'wb') as f:
                 pickle.dump(cache_data, f)
             logger.info(" Saved entity embeddings to cache")
         except Exception as e:

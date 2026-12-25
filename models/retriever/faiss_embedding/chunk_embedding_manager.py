@@ -9,6 +9,7 @@ import torch.nn.functional as F
 import faiss
 
 from ...utils import logger
+from ...utils.artifacts import atomic_writer
 from .embedding_utils import EmbeddingUtils
 from .faiss_utils import FAISSUtils
 
@@ -68,7 +69,7 @@ class ChunkEmbeddingManager:
                 'embeddings': self.chunk_embeddings,
                 'texts': self.chunk_texts
             }
-            with open(self.chunks_cache_file, 'wb') as f:
+            with atomic_writer(self.chunks_cache_file, 'wb') as f:
                 pickle.dump(cache_data, f)
             logger.warning(f" Saved chunk embeddings to {self.chunks_cache_file}.")
         except Exception as e:
