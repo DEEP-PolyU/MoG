@@ -111,10 +111,15 @@ class ResultsFusionEngine:
         else:
             logger.warning("No chunk embeddings available, returning empty result.")
 
-        sorted_chunks = sorted(
-            chunk_scores,
-            key=lambda x: x[1], reverse=True
-        )[:final_top_k]
+        sorted_chunks = []
+        seen_texts = set()
+        for chunk_id, score, info in sorted(chunk_scores, key=lambda hit: (-hit[1], hit[0])):
+            if len(sorted_chunks) >= final_top_k:
+                break
+            text = info["chunk_text"]
+            if text not in seen_texts:
+                sorted_chunks.append((chunk_id, score, info))
+                seen_texts.add(text)
 
         final_chunk_ids = [chunk_id for chunk_id, _, _ in sorted_chunks]
 

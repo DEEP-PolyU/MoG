@@ -1,22 +1,6 @@
 from pathlib import Path
-import subprocess
 
-from ...utils.artifacts import file_sha256, json_sha256
-
-
-def source_version(root):
-    files = [root / "main.py", root / "requirements.txt"]
-    for folder in ("models", "config"):
-        files.extend((root / folder).rglob("*.py"))
-    checksum = json_sha256({p.relative_to(root).as_posix(): file_sha256(p) for p in files})
-    try:
-        commit = subprocess.check_output(
-            ["git", "rev-parse", "HEAD"], cwd=root, stderr=subprocess.DEVNULL,
-            text=True, timeout=5,
-        ).strip()
-    except (OSError, subprocess.SubprocessError):
-        commit = None
-    return {"git_commit": commit, "source_sha256": checksum}
+from ...utils.artifacts import file_sha256, json_sha256, source_version
 
 
 def _model_identity(client):

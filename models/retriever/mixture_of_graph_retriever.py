@@ -13,6 +13,7 @@ from .retrieval_utils import GraphDataLoader, SubGraphDataAdapter
 from .faiss_embedding import EntityEmbeddingManager, EmbeddingUtils, ChunkEmbeddingManager
 
 from ..utils import logger
+from ..utils.chunk_store import read_graph_chunks
 
 import os
 
@@ -69,22 +70,10 @@ class MixtureOfGraphRetriever:
 
         mog_data = self.metadata.get('mixture_of_graph', {})
         logger.warning(mog_data["subGraphs"].keys())
-        self.chunk_id2text = {}
-        chunk_file = f"{self.chunks_dir}/{self.dataset_name}.txt"
-        if os.path.exists(chunk_file):
-            try:
-                with open(chunk_file, "r", encoding="utf-8") as f:
-                    for line in f:
-                        line = line.strip()
-                        if line and "\t" in line:
-                            parts = line.split("\t", 1)
-                            if len(parts) == 2 and parts[0].startswith("id: ") and parts[1].startswith("Chunk: "):
-                                chunk_id = parts[0][4:]
-                                chunk_text = parts[1][7:]
-                                self.chunk_id2text[chunk_id] = chunk_text
-                logger.info(f"📄 Loaded {len(self.chunk_id2text)} chunks from {chunk_file}")
-            except Exception as e:
-                logger.error(f"Error loading chunks: {e}")
+        self.chunk_file, self.chunk_id2text = read_graph_chunks(
+            self.chunks_dir, self.dataset_name, self.metadata["metadata"],
+        )
+        logger.info(f"Loaded {len(self.chunk_id2text)} chunks from {self.chunk_file}")
 
         logger.info("🚀 Initializing EntityEmbeddingManager...")
 

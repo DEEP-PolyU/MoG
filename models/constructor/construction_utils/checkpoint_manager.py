@@ -4,14 +4,18 @@ import time
 from typing import Dict, List, Tuple, Optional
 import networkx as nx
 from ...utils import logger
+from ...utils.artifacts import atomic_writer
+from ...utils.chunk_store import read_chunks, write_chunks
 
 
 class CheckpointManager:
 
-    def __init__(self, config, dataset_name: str):
+    def __init__(self, config, dataset_name: str, build_key=None):
         self.config = config
         self.dataset_name = dataset_name
         self.checkpoints_dir = os.path.join(config.output.checkpoints_dir, dataset_name)
+        if build_key is not None:
+            self.checkpoints_dir = os.path.join(self.checkpoints_dir, build_key)
         self.progress_file = os.path.join(self.checkpoints_dir, "progress.json")
 
         os.makedirs(self.checkpoints_dir, exist_ok=True)
@@ -34,7 +38,7 @@ class CheckpointManager:
         logger.info(f"Saving graph checkpoint for batch {batch_id}...")
         graph_io_utils.save_graph_to_json(graph, graph_path)
 
-        chunks_path = os.path.join(batch_dir, "chunks_checkpoint.txt")
+        chunks_path = os.path.join(batch_dir, "chunks_checkpoint.jsonl")
         logger.info(f"Saving chunks checkpoint for batch {batch_id}...")
         self._save_chunks(chunks, chunks_path)
 
@@ -52,7 +56,7 @@ class CheckpointManager:
             "status": "completed"
         }
 
-        with open(metadata_path, 'w', encoding='utf-8') as f:
+        with atomic_writer(metadata_path) as f:
             json.dump(batch_metadata, f, ensure_ascii=False, indent=2)
 
         logger.info(f" Checkpoint saved for batch {batch_id}: "
@@ -74,7 +78,9 @@ class CheckpointManager:
         logger.info(f"Loading graph from checkpoint batch {batch_id}...")
         graph = graph_io_utils.load_graph_from_json(graph_path)
 
-        chunks_path = os.path.join(batch_dir, "chunks_checkpoint.txt")
+        chunks_path = os.path.join(batch_dir, "chunks_checkpoint.jsonl")
+        if not os.path.isfile(chunks_path):
+            chunks_path = os.path.join(batch_dir, "chunks_checkpoint.txt")
         logger.info(f"Loading chunks from checkpoint batch {batch_id}...")
         chunks = self._load_chunks(chunks_path)
 
@@ -90,7 +96,7 @@ class CheckpointManager:
         return graph, chunks, metadata
 
     def save_progress(self, progress_data: Dict):
-        with open(self.progress_file, 'w', encoding='utf-8') as f:
+        with atomic_writer(self.progress_file) as f:
             json.dump(progress_data, f, ensure_ascii=False, indent=2)
 
         logger.info(f"Progress saved: batch {progress_data['current_batch']}/{progress_data['total_batches']}")
@@ -130,22 +136,10 @@ class CheckpointManager:
         return True, progress
 
     def _save_chunks(self, chunks: Dict[str, str], file_path: str):
-        with open(file_path, 'w', encoding='utf-8') as f:
-            for chunk_id, chunk_text in chunks.items():
-                f.write(f"id: {chunk_id}\tChunk: {chunk_text}\n")
+        write_chunks(file_path, chunks)
 
     def _load_chunks(self, file_path: str) -> Dict[str, str]:
-        chunks = {}
-        with open(file_path, 'r', encoding='utf-8') as f:
-            for line in f:
-                line = line.strip()
-                if line and "\t" in line:
-                    parts = line.split("\t", 1)
-                    if len(parts) == 2 and parts[0].startswith("id: ") and parts[1].startswith("Chunk: "):
-                        chunk_id = parts[0][4:]
-                        chunk_text = parts[1][7:]
-                        chunks[chunk_id] = chunk_text
-        return chunks
+        return read_chunks(file_path)
 
     def cleanup_old_checkpoints(self, keep_last_n: int = 5):
         import re

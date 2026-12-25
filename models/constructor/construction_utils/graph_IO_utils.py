@@ -5,6 +5,7 @@ from typing import Tuple, Any, Dict
 
 import time
 from ...utils import logger
+from ...utils.artifacts import atomic_writer
 from .serializer import GraphSerializer
 
 class GraphIOUtils:
@@ -22,34 +23,13 @@ class GraphIOUtils:
         logger.debug(f"Ensured output directory exists: {output_dir}")
         logger.info(f"Saving graph to: {json_output_path}")
 
-        is_demo = (self.dataset_name.lower() == 'demo')
-
-        if is_demo:
-            logger.info("Saving demo dataset with pretty-print format (indent=2)...")
-            try:
-                with open(json_output_path, 'w', encoding='utf-8') as f:
-                    json.dump(output, f, ensure_ascii=False, indent=2)
-                logger.info(f" Demo graph saved with pretty format")
-            except TypeError as e:
-                logger.warning(f"Standard JSON serialization failed: {e}")
-                logger.info("Attempting fallback serialization...")
-                output = GraphSerializer.deep_serialize_for_json(output)
-                with open(json_output_path, 'w', encoding='utf-8') as f:
-                    json.dump(output, f, ensure_ascii=False, indent=2)
-                logger.info("Fallback serialization successful")
-        else:
-            logger.info("Saving large dataset with compact format (no indent)...")
-            try:
-                with open(json_output_path, 'w', encoding='utf-8') as f:
-                    json.dump(output, f, ensure_ascii=False)
-                logger.info(f" Graph saved with compact format (fast & memory-efficient)")
-            except TypeError as e:
-                logger.warning(f"Standard JSON serialization failed: {e}")
-                logger.info("Attempting fallback serialization...")
-                output = GraphSerializer.deep_serialize_for_json(output)
-                with open(json_output_path, 'w', encoding='utf-8') as f:
-                    json.dump(output, f, ensure_ascii=False)
-                logger.info("Fallback serialization successful")
+        indent = 2 if self.dataset_name.lower() == "demo" else None
+        try:
+            with atomic_writer(json_output_path) as stream:
+                json.dump(output, stream, ensure_ascii=False, indent=indent)
+        except TypeError:
+            with atomic_writer(json_output_path) as stream:
+                json.dump(GraphSerializer.deep_serialize_for_json(output), stream, ensure_ascii=False, indent=indent)
 
         if "mixture_of_graph" in output:
             mog_info = output["mixture_of_graph"]
@@ -152,6 +132,10 @@ class GraphIOUtils:
                 "dataset_name": dataset_name
             }
         }
+        chunk_digest = (graph.graph.get("chunk_store_sha256")
+                        or graph.graph.get("metadata", {}).get("chunk_store_sha256"))
+        if chunk_digest:
+            output["metadata"]["chunk_store_sha256"] = chunk_digest
         if hasattr(graph, 'graph') and 'shared_expert_result' in graph.graph:
             shared_expert_result = graph.graph['shared_expert_result']
 
@@ -251,6 +235,7 @@ class GraphIOUtils:
         id_mapping = {}
         name_to_newid = {}
         new_graph = nx.MultiDiGraph()
+        new_graph.graph.update(graph.graph)
 
         for old_node_id, node_data in graph.nodes(data=True):
             name = node_data["properties"]["name"]

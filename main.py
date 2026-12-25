@@ -112,7 +112,6 @@ def graph_construction(config, datasets, construction_mode="MoGBuild", retrieval
                 dataset,
                 config=config,
                 construction_mode=construction_mode,
-                use_chunks_cache=True
             )
             if "MoGBuild" in construction_mode:
                 logger.warning(f"Running subGraph detection experiment with Mixture-of-Graph")

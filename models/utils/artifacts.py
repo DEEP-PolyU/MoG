@@ -3,6 +3,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import subprocess
 from tempfile import NamedTemporaryFile
 
 
@@ -17,6 +18,21 @@ def file_sha256(path):
 def json_sha256(value):
     encoded = json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(encoded.encode("utf-8")).hexdigest()
+
+
+def source_version(root):
+    files = [root / "main.py", root / "requirements.txt"]
+    for folder in ("models", "config"):
+        files.extend((root / folder).rglob("*.py"))
+    checksum = json_sha256({p.relative_to(root).as_posix(): file_sha256(p) for p in files})
+    try:
+        commit = subprocess.check_output(
+            ["git", "rev-parse", "HEAD"], cwd=root, stderr=subprocess.DEVNULL,
+            text=True, timeout=5,
+        ).strip()
+    except (OSError, subprocess.SubprocessError):
+        commit = None
+    return {"git_commit": commit, "source_sha256": checksum}
 
 
 @contextmanager
