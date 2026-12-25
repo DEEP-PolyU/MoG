@@ -4,7 +4,6 @@ import json_repair
 import time
 import argparse
 import os
-import glob
 import shutil
 
 os.environ['OMP_NUM_THREADS'] = '1'
@@ -13,22 +12,16 @@ os.environ['OPENBLAS_NUM_THREADS'] = '1'
 os.environ['NUMEXPR_NUM_THREADS'] = '1'
 os.environ['VECLIB_MAXIMUM_THREADS'] = '1'
 
-from models.constructor import mixture_of_graph_construction
-from models.retriever.modules import GraphAgenticDecomposer
-from models.retriever.mixture_of_graph_retriever import MixtureOfGraphRetriever
-from models.retriever import mixture_of_graph_question_answer_pipeline
-
-
-from config import get_config, ConfigManager
+from config import ConfigManager
 from models.utils.logger import logger
 
 
-def parse_arguments():
+def parse_arguments(argv=None):
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--config", 
         type=str, 
-        default="config/base_config.yaml"
+        help="Path to the YAML configuration. Defaults to config/mog_config.yaml."
     )
     parser.add_argument(
         "--datasets", 
@@ -64,7 +57,15 @@ def parse_arguments():
         default=None
     )
 
-    return parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.override is not None:
+        try:
+            args.override = json.loads(args.override)
+        except json.JSONDecodeError as exc:
+            parser.error(f"Invalid JSON for --override: {exc}")
+        if not isinstance(args.override, dict):
+            parser.error("--override must be a JSON object")
+    return args
 
 
 def setup_environment(config: ConfigManager):
@@ -92,6 +93,8 @@ def clear_faiss_cache(dataset_name: str, config, clear_entityAndChunks_embedding
 
 
 def graph_construction(config, datasets, construction_mode="MoGBuild", retrieval_trigger=False):
+    from models.constructor import mixture_of_graph_construction
+
     if config.triggers.constructor_trigger:
         logger.info(f"Starting knowledge graph construction in {construction_mode} mode...")
 
@@ -126,6 +129,10 @@ def graph_construction(config, datasets, construction_mode="MoGBuild", retrieval
 
 
 def retrieval(config, datasets, resume_from=None, sample=None, retrieval_mode="rP-ETC_scoreAct_iterSubQ_rMOG"):
+    from models.retriever.mixture_of_graph_retriever import MixtureOfGraphRetriever
+    from models.retriever.mixture_of_graph_question_answer_pipeline import MixtureOfGraphQuestionAnswerPipeline
+    from models.retriever.modules import GraphAgenticDecomposer
+
     for dataset_name in datasets:
         dataset_config = config.get_dataset_config(dataset_name, retrieval_trigger=True)
 
@@ -164,27 +171,16 @@ def retrieval(config, datasets, resume_from=None, sample=None, retrieval_mode="r
         logger.info("🎯 Using Mixture of Graph V2 Retrieval System")
         if resume_from:
             logger.info(f"🔄 Resume mode enabled: {resume_from}")
-        MoG_pipeline = mixture_of_graph_question_answer_pipeline.MixtureOfGraphQuestionAnswerPipeline(config=config)
+        MoG_pipeline = MixtureOfGraphQuestionAnswerPipeline(config=config)
 
         MoG_pipeline.mixture_of_graph_question_answer(config, graph_question_decomposer, MoG_retriever, qa_pairs,
             dataset_config.schema_path, resume_from=resume_from, retrieval_mode=retrieval_mode)
 
 
 
-if __name__ == "__main__":
-    args = parse_arguments()
-    config_path = args.config
-    config = get_config(config_path, args.construction_mode, args.retrieval_mode)
-    
-    if args.override:
-        try:
-            overrides = json.loads(args.override)
-            config.override_config(overrides)
-            logger.info("Applied configuration overrides")
-        except json.JSONDecodeError as e:
-            logger.error(f"Invalid JSON in override parameter: {e}")
-            exit(1)
-    
+def main(argv=None):
+    args = parse_arguments(argv)
+    config = ConfigManager(args.config, args.construction_mode, args.retrieval_mode, args.override)
     setup_environment(config)
     # ########### Construction ###########
     if config.triggers.constructor_trigger:
@@ -198,3 +194,7 @@ if __name__ == "__main__":
     # ########### Retriever ###########
     if config.triggers.retrieve_trigger:
         retrieval(config,args.datasets, resume_from=args.resume, sample=args.sample, retrieval_mode=args.retrieval_mode)
+
+
+if __name__ == "__main__":
+    main()

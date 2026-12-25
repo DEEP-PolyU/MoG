@@ -1,5 +1,12 @@
 # Environment & secrets
 llm.env
+/.env
+/.venv/
+
+# Local data and generated artifacts. Existing published results stay tracked.
+/datasets/
+/output/
+/results/
 
 # Python
 __pycache__/

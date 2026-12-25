@@ -27,7 +27,7 @@ retrieval:
     max_workers: 4
   top_k: 20
 triggers:
-  constructor_trigger: true
+  constructor_trigger: false
   retrieve_trigger: true
 
 mixture_of_graph:
@@ -57,25 +57,25 @@ datasets:
   hotpot:
     corpus_path: datasets/hotpotqa/hotpotqa_corpus.json
     qa_path: datasets/hotpotqa/hotpotqa.json
-    schema_path: output/deepseek-v3/schemas/hotpot.json
+    schema_path: hotpot.json
     schema_path_base: schemas/hotpot.json
     graph_output: hotpot_Mixture-of-Graph.json
   2wiki:
     corpus_path: datasets/2wiki/2wikimultihopqa_corpus.json
     qa_path: datasets/2wiki/2wikimultihopqa.json
-    schema_path: output/deepseek-v3/schemas/2wiki.json
+    schema_path: 2wiki.json
     schema_path_base: schemas/2wiki.json
     graph_output: 2wiki_Mixture-of-Graph.json
   musique:
     corpus_path: datasets/musique/musique_corpus.json
     qa_path: datasets/musique/musique.json
-    schema_path: output/deepseek-v3/schemas/musique.json
+    schema_path: musique.json
     schema_path_base: schemas/musique.json
     graph_output: musique_Mixture-of-Graph.json
   demo:
     corpus_path: datasets/demo/demo_corpus.json
     qa_path: datasets/demo/demo.json
-    schema_path: output/deepseek-v3/schemas/demo.json
+    schema_path: demo.json
     schema_path_base: schemas/demo.json
     graph_output: demo_Mixture-of-Graph.json
 

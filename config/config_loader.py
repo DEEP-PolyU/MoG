@@ -1,6 +1,7 @@
 
 import os
-from dataclasses import asdict, dataclass
+from copy import deepcopy
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any, Dict, Optional
 import yaml
@@ -18,7 +19,7 @@ class DatasetConfig:
 
 @dataclass
 class TriggersConfig:
-    constructor_trigger: bool = True
+    constructor_trigger: bool = False
     retrieve_trigger: bool = True
     mode: str = "agent"
 
@@ -88,7 +89,7 @@ class RetrievalConfig:
     recall_paths: int = 2
     similarity_threshold: float = 0.3
     enable_caching: bool = True
-    faiss: FAISSConfig = FAISSConfig()
+    faiss: FAISSConfig = field(default_factory=FAISSConfig)
 
 @dataclass
 class EmbeddingsConfig:
@@ -146,7 +147,8 @@ class EvaluationConfig:
 
 class ConfigManager:
     
-    def __init__(self, config_path: Optional[str] = None, construction_mode="", retrieval_mode=""):
+    def __init__(self, config_path: Optional[str] = None, construction_mode="", retrieval_mode="",
+                 overrides: Optional[Dict[str, Any]] = None):
         self.config_path = config_path or self._get_default_config_path()
         self.config_data: Dict[str, Any] = {}
         self.datasets: Dict[str, DatasetConfig] = {}
@@ -165,59 +167,48 @@ class ConfigManager:
         self.construction_mode=construction_mode
         self.retrieval_mode=retrieval_mode
 
-        self.load_config()
+        self.load_config(overrides)
     
     def _get_default_config_path(self) -> str:
         current_dir = Path(__file__).parent
-        return str(current_dir / "base_config.yaml")
+        return str(current_dir / "mog_config.yaml")
     
-    def load_config(self) -> None:
+    def load_config(self, overrides: Optional[Dict[str, Any]] = None) -> None:
         try:
             with open(self.config_path, 'r', encoding='utf-8') as f:
-                self.config_data = yaml.safe_load(f)
-
-            hub_percentile = self.config_data['mixture_of_graph']['hub_percentile']
-            hub_path_name= f"hub_{hub_percentile}"
-
-            base_dir = self.config_data['output']['base_dir']
-            project_dir =  self.config_data['output']['project_dir']
-            self.config_data['output']['cache_dir'] = os.path.join(base_dir, project_dir, "faiss_cache", self.construction_mode)
-            self.config_data['output']['hub_path_name'] = hub_path_name
-
-            self.config_data['output']['graphs_dir'] = os.path.join(base_dir, project_dir, "graphs_mog", self.construction_mode, hub_path_name)
-            self.config_data['output']['graphs_meta_data_dir'] = os.path.join(base_dir, project_dir, "graphs_mog", "graphs_mog_metadata", self.construction_mode, hub_path_name)
-            self.config_data['output']['results_dir'] = os.path.join("results", project_dir, self.construction_mode, hub_path_name)
-
-            self.config_data['output']['checkpoints_dir'] = os.path.join(base_dir, project_dir, "checkpoints")
-            self.config_data['output']['graphs_processing_dir'] = os.path.join(base_dir, project_dir,"graphs_preprocessing")
-            self.config_data['output']['chunks_dir'] = os.path.join(base_dir, project_dir, "chunks")
-            self.config_data['output']['logs_dir'] = os.path.join(base_dir, project_dir, "logs")
-
-            output_paths = [
-                self.config_data['output']['graphs_dir'],
-                self.config_data['output']['cache_dir'],
-                self.config_data['output']['graphs_meta_data_dir'],
-                self.config_data['output']['results_dir'],
-                self.config_data['output']['checkpoints_dir'],
-                self.config_data['output']['graphs_processing_dir'],
-                self.config_data['output']['chunks_dir'],
-                self.config_data['output']['logs_dir']
-            ]
-
-            for path in output_paths:
-                os.makedirs(path, exist_ok=True)
-
-            self._parse_config()
-            self._validate_config()
-            
-            logger.info(f"Configuration loaded successfully from {self.config_path}")
-            
+                source = yaml.safe_load(f)
         except FileNotFoundError:
             raise FileNotFoundError(f"Configuration file not found: {self.config_path}")
         except yaml.YAMLError as e:
             raise ValueError(f"Invalid YAML in configuration file: {e}")
-        except Exception as e:
-            raise RuntimeError(f"Error loading configuration: {e}")
+
+        if not isinstance(source, dict):
+            raise ValueError("Configuration must be a YAML mapping")
+        self._source_config = source
+        self.override_config(overrides or {})
+        logger.info(f"Configuration loaded successfully from {self.config_path}")
+
+    def _resolve_output_paths(self) -> None:
+        output = self.config_data.setdefault("output", {})
+        defaults = OutputConfig()
+        mode = self.construction_mode
+        percentile = self.mixture_of_graph.hub_percentile
+        hub = output.setdefault("hub_path_name", f"hub_{percentile}")
+        project = Path(output.get("base_dir", defaults.base_dir)) / output.get("project_dir", defaults.project_dir)
+        graphs = project / "graphs_mog"
+        derived = {
+            "graphs_dir": graphs / mode / hub,
+            "graphs_meta_data_dir": graphs / "graphs_mog_metadata" / mode / hub,
+            "cache_dir": project / "faiss_cache" / mode,
+            "results_dir": project / "results" / mode / hub,
+            "checkpoints_dir": project / "checkpoints",
+            "graphs_processing_dir": project / "graphs_preprocessing",
+            "chunks_dir": project / "chunks",
+            "logs_dir": project / "logs",
+        }
+        for name, path in derived.items():
+            output.setdefault(name, str(path))
+        self.output = OutputConfig(**output)
     
     def _parse_config(self) -> None:
         datasets_data = self.config_data.get("datasets", {})
@@ -229,7 +220,7 @@ class ConfigManager:
         triggers_data = self.config_data.get("triggers", {})
         self.triggers = TriggersConfig(**triggers_data)
         
-        construction_data = self.config_data.get("construction", {})
+        construction_data = deepcopy(self.config_data.get("construction", {}))
         memory_opt_data = construction_data.pop("memory_optimization", {})
 
         self.construction = ConstructionConfig(**construction_data)
@@ -246,15 +237,9 @@ class ConfigManager:
 
             self.construction.memory_optimization = memory_opt_config
 
-        retrieval_data = self.config_data.get("retrieval", {})
-        faiss_data = retrieval_data.get("faiss", {})
-        self.retrieval = RetrievalConfig(**retrieval_data)
-        self.retrieval.faiss = FAISSConfig(**faiss_data)
-
-        logger.warning(f"retrieval_data {retrieval_data}")
-        logger.warning(f"faiss_data {faiss_data}")
-        logger.warning(f"self.retrieval {self.retrieval}")
-        logger.warning(f"self.retrieval.faiss {self.retrieval.faiss}")
+        retrieval_data = self.config_data.get("retrieval", {}).copy()
+        faiss_data = retrieval_data.pop("faiss", {})
+        self.retrieval = RetrievalConfig(faiss=FAISSConfig(**faiss_data), **retrieval_data)
         
         embeddings_data = self.config_data.get("embeddings", {})
         self.embeddings = EmbeddingsConfig(**embeddings_data)
@@ -264,11 +249,9 @@ class ConfigManager:
         
         self.prompts = self.config_data.get("prompts", {})
         
-        output_data = self.config_data.get("output", {})
-        self.output = OutputConfig(**output_data)
-
         mog_data = self.config_data.get("mixture_of_graph", {})
         self.mixture_of_graph= MoGConfig(**mog_data)
+        self._resolve_output_paths()
 
         
         performance_data = self.config_data.get("performance", {})
@@ -278,30 +261,30 @@ class ConfigManager:
         self.evaluation = EvaluationConfig(**evaluation_data)
     
     def _validate_config(self) -> None:
-        for dataset_name, dataset_config in self.datasets.items():
+        for dataset_name in self.datasets:
+            dataset_config = self.get_dataset_config(dataset_name)
             if not os.path.exists(dataset_config.corpus_path):
                 logger.warning(f"Corpus path not found for {dataset_name}: {dataset_config.corpus_path}")
             if not os.path.exists(dataset_config.schema_path_base):
                 logger.warning(f"Schema path not found for {dataset_name}: {dataset_config.schema_path_base}")
-            if not os.path.exists(dataset_config.schema_path):
-                logger.warning(f"Schema path not found for {dataset_name}: {dataset_config.schema_path}")
-
         if self.retrieval.top_k <= 0:
             raise ValueError("top_k must be positive")
+        if not 0 <= self.mixture_of_graph.hub_percentile <= 100:
+            raise ValueError("hub_percentile must be between 0 and 100")
     
     def get_dataset_config(self, dataset_name: str, retrieval_trigger=False) -> DatasetConfig:
         if dataset_name not in self.datasets:
             raise ValueError(f"Dataset '{dataset_name}' not found in configuration")
 
-        dataset_config = DatasetConfig(
-            corpus_path=self.datasets[dataset_name].corpus_path,
-            qa_path=self.datasets[dataset_name].qa_path,
-            schema_path_base=self.datasets[dataset_name].schema_path_base,
-            schema_path=self.datasets[dataset_name].schema_path,
-            graph_output=os.path.join(self.config_data['output']['graphs_dir'], self.datasets[dataset_name].graph_output)
+        dataset = self.datasets[dataset_name]
+        schema_path = Path(dataset.schema_path)
+        if str(schema_path) == schema_path.name:
+            schema_path = Path(self.output.base_dir) / self.output.project_dir / "schemas" / schema_path
+        return replace(
+            dataset,
+            schema_path=str(schema_path),
+            graph_output=os.path.join(self.output.graphs_dir, dataset.graph_output),
         )
-
-        return dataset_config
 
     def get_prompt(self, category: str, prompt_type: str) -> str:
         try:
@@ -317,28 +300,42 @@ class ConfigManager:
             raise ValueError(f"Missing variable {e} for prompt {category}.{prompt_type}")
     
     def override_config(self, overrides: Dict[str, Any]) -> None:
+        if not isinstance(overrides, dict):
+            raise ValueError("Configuration overrides must be a mapping")
+
         def update_nested_dict(d: dict, overrides: dict) -> None:
             for key, value in overrides.items():
                 if isinstance(value, dict) and key in d and isinstance(d[key], dict):
                     update_nested_dict(d[key], value)
                 else:
-                    d[key] = value
+                    d[key] = deepcopy(value)
         
-        update_nested_dict(self.config_data, overrides)
-        self._parse_config()
-        self._validate_config()
+        source = deepcopy(self._source_config)
+        update_nested_dict(source, overrides)
+        previous = self.config_data
+        self.config_data = deepcopy(source)
+        try:
+            self._parse_config()
+            self._validate_config()
+        except Exception:
+            self.config_data = previous
+            if previous:
+                self._parse_config()
+            raise
+        self._source_config = source
     
     def save_config(self, output_path: str) -> None:
         with open(output_path, 'w', encoding='utf-8') as f:
-            yaml.dump(self.config_data, f, default_flow_style=False, ensure_ascii=False)
+            yaml.safe_dump(self._source_config, f, sort_keys=False, allow_unicode=True)
     
     def to_dict(self) -> Dict[str, Any]:
         return {
-            "datasets": {name: asdict(config) for name, config in self.datasets.items()},
+            "datasets": {name: asdict(self.get_dataset_config(name)) for name in self.datasets},
             "triggers": asdict(self.triggers),
             "construction": asdict(self.construction),
             "retrieval": asdict(self.retrieval),
             "embeddings": asdict(self.embeddings),
+            "nlp": asdict(self.nlp),
             "prompts": self.prompts,
             "output": asdict(self.output),
             "mixture_of_graph": asdict(self.mixture_of_graph),
@@ -351,6 +348,11 @@ class ConfigManager:
         directories = [
             self.output.base_dir,
             self.output.graphs_dir,
+            self.output.cache_dir,
+            self.output.graphs_meta_data_dir,
+            self.output.results_dir,
+            self.output.checkpoints_dir,
+            self.output.graphs_processing_dir,
             self.output.chunks_dir,
             self.output.logs_dir,
         ]
