@@ -39,7 +39,7 @@ class DocumentProcessor:
             for node_id, node_data in all_nodes:
                 graph.add_node(node_id, **node_data)
             for u, v, relation in all_edges:
-                graph.add_edge(u, v, relation=relation)
+                graph.add_edge(u, v, relation=relation, source_chunk_ids=[chunk_id])
 
 
     def process_all_documents(self, documents: List[Dict[str, Any]], chunk_manager,

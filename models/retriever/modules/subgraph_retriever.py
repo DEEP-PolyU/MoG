@@ -9,6 +9,7 @@ import concurrent.futures
 from pympler import asizeof
 
 from ...utils import logger
+from ...utils.provenance import node_source_chunks
 from ..faiss_embedding import FAISSUtils
 
 
@@ -39,6 +40,7 @@ class SubgraphRetriever:
         self.entity_index = None
         self.entity_map = {}
         self.triple_index = None
+        self.chunk_index = None
         self.triple_map = {}
         self.triple_embeddings = None
         self.entity2idx_map = {}
@@ -52,7 +54,7 @@ class SubgraphRetriever:
         if self.cache_dir:
             logger.info(f"   - Cache directory: {self.cache_dir}")
 
-        if not self._load_faiss_indices_from_cache():
+        if self.subgraph_nodes and not self._load_faiss_indices_from_cache():
             self._build_entity_faiss_index()
             logger.info(f"✅ Entity faiss built successfully for '{self.subgraph_name}'")
             self._build_triple_faiss_index()
@@ -154,171 +156,81 @@ class SubgraphRetriever:
 
 
     def compute_query_triple_similarity_by_tuple(self, query_embedding, triple_tuple):
-        if triple_tuple not in self.triple2idx_map:
+        index = self.triple2idx_map.get(triple_tuple)
+        if index is None or self.triple_embeddings is None:
             return 0.0
-        idx = self.triple2idx_map.get(triple_tuple)
-        if idx is None:
-            raise ValueError(f"Triple {triple_tuple} not found in triple2idx_map.")
+        if isinstance(query_embedding, torch.Tensor):
+            query_embedding = query_embedding.detach().cpu().numpy()
+        triple_embedding = self.triple_embeddings[index]
+        query = query_embedding / (np.linalg.norm(query_embedding) + 1e-8)
+        triple = triple_embedding / (np.linalg.norm(triple_embedding) + 1e-8)
+        return float(np.dot(query, triple))
 
-        triple_emb = self.triple_embeddings[idx]
+    @staticmethod
+    def _record_hit(entities, chunks, entity_id, name, sources, path, **details):
+        hit = {"entity_id": entity_id, "entity_name": name, "retrieval_path": path,
+               "source_phase": "unknown", **details}
+        if sources:
+            hit["chunk_id"] = sources[0]
+            hit["source_chunk_ids"] = list(sources)
+        entities.append(hit)
+        for chunk_id in sources:
+            chunks.append({"chunk_id": chunk_id, "retrieval_path": path, "source_phase": "unknown"})
 
-        normed_query = query_embedding / (np.linalg.norm(query_embedding) + 1e-8)
-        normed_triple_emb = triple_emb / (np.linalg.norm(triple_emb) + 1e-8)
-        similarity = float(np.dot(normed_query, normed_triple_emb))
-        return similarity
-
-
-    def retrieve_entities_by_faiss(
-            self,
-            query_embedding: torch.Tensor,
-            search_top_k: int = 50,
-            retrieval_mode=""
-    ) -> (List[Dict], List[Dict]):
+    def retrieve_entities_by_faiss(self, query_embedding, search_top_k=50, retrieval_mode=""):
         if self.entity_index is None:
-            raise RuntimeError(
-                f"Entity index is None for '{self.subgraph_name}'. "
-                f"This should not happen after initialization. "
-                f"Check _build_entity_faiss_index() execution."
-            )
+            if not self.subgraph_nodes:
+                return [], []
+            raise RuntimeError(f"No entity index for {self.subgraph_name}")
+        query = query_embedding.detach().cpu().numpy().reshape(1, -1).astype("float32")
+        faiss.normalize_L2(query)
+        scores, indices = FAISSUtils.search(self.entity_index, query, top_k=min(search_top_k, len(self.entity_map)))
 
-        query_vec = query_embedding.cpu().numpy().reshape(1, -1).astype('float32')
-        faiss.normalize_L2(query_vec)
-        search_k = min(search_top_k, len(self.entity_map))
-
-        distances, indices = FAISSUtils.search(self.entity_index, query_vec, top_k=search_k)
-
-        entity_results = []
-        chunk_results = []
-        for dist, idx in zip(distances, indices):
-            if idx == -1:
+        entity_results, chunk_results = [], []
+        for score, index in zip(scores, indices):
+            if index < 0:
                 continue
-
-            entity_id = self.entity_map[int(idx)]
-
-            node_data = self.graph.nodes.get(entity_id, {})
-            chunk_id = node_data.get('properties', {}).get('chunk id', None)
-            entity_name = self.stringify(node_data.get('properties', {}).get('name', ""))
-            for neighbor in self.graph.neighbors(entity_id):
-                edge_data = self.graph.get_edge_data(entity_id, neighbor)
-                neighbor_data = self.graph.nodes.get(neighbor, {})
-                neighbor_chunk_id = neighbor_data.get('properties', {}).get('chunk id', None)
-                neighbor_entity_name = self.stringify(neighbor_data.get('properties', {}).get('name', ""))
-                relation = list(edge_data.values())[0]['relation']
-                triple =  (entity_name, relation, neighbor_entity_name)
-                triple_similarity = self.compute_query_triple_similarity_by_tuple(query_embedding, triple)
-                if neighbor_chunk_id:
-                    entity_results.append({
-                        'entity_id': neighbor,
-                        'entity_name': neighbor_entity_name,
-                        'chunk_id': neighbor_chunk_id,
-                        'retrieval_path': 'entity_one_hop_expand',
-                        'triple':triple,
-                        'triple_similarity': triple_similarity,
-                        'source_phase': 'unknown'
-                    })
-                    chunk_results.append({
-                        'chunk_id': neighbor_chunk_id,
-                        'retrieval_path': 'entity_one_hop_expand',
-                        'source_phase': 'unknown'
-                    })
-                else:
-                    entity_results.append({
-                        'entity_id': neighbor,
-                        'entity_name': neighbor_entity_name,
-                        'retrieval_path': 'entity_one_hop_expand',
-                        'triple': triple,
-                        'triple_similarity': triple_similarity,
-                        'source_phase': 'unknown'
-                    })
-
-            if chunk_id:
-                entity_results.append({
-                    'entity_id': entity_id,
-                    'entity_name': entity_name,
-                    'entity_similarity': float(dist),
-                    'chunk_id': chunk_id,
-                    'retrieval_path': 'entity_faiss',
-                    'source_phase': 'unknown',
-                })
-                chunk_results.append({
-                    'chunk_id': chunk_id,
-                    'retrieval_path': 'chunk_faiss',
-                    'source_phase': 'unknown'
-                })
-
-
+            entity_id = self.entity_map[int(index)]
+            properties = self.graph.nodes[entity_id]["properties"]
+            name = self.stringify(properties.get("name", ""))
+            self._record_hit(entity_results, chunk_results, entity_id, name, node_source_chunks(properties),
+                             "entity_faiss", entity_similarity=float(score))
+            for _, neighbor, edge in self.graph.out_edges(entity_id, data=True):
+                neighbor_props = self.graph.nodes[neighbor]["properties"]
+                neighbor_name = self.stringify(neighbor_props.get("name", ""))
+                sources = edge.get("source_chunk_ids") or node_source_chunks(neighbor_props)
+                triple = (name, edge["relation"], neighbor_name)
+                similarity = self.compute_query_triple_similarity_by_tuple(query[0], triple)
+                self._record_hit(entity_results, chunk_results, neighbor, neighbor_name, sources,
+                                 "entity_one_hop_expand", triple=triple, triple_similarity=similarity)
         return entity_results, chunk_results
 
-
-    def retrieve_entities_by_triple_faiss(
-        self,
-        query_embedding: torch.Tensor,
-        search_top_k: int = 30
-    ) -> (List[Dict], List[Dict]):
+    def retrieve_entities_by_triple_faiss(self, query_embedding, search_top_k=30):
         if self.triple_index is None:
-            logger.debug(f"Triple index not available for '{self.subgraph_name}', skipping triple retrieval")
-            return []
+            return [], []
+        query = query_embedding.detach().cpu().numpy().reshape(1, -1).astype("float32")
+        faiss.normalize_L2(query)
+        scores, indices = FAISSUtils.search(self.triple_index, query, top_k=min(search_top_k, len(self.triple_map)))
 
-        query_vec = query_embedding.cpu().numpy().reshape(1, -1).astype('float32')
-        faiss.normalize_L2(query_vec)
-
-        search_k = min(search_top_k, len(self.triple_map))
-        distances, indices = FAISSUtils.search(self.triple_index, query_vec, top_k=search_k)
-
-
-        entity_results = []
-        chunk_results = []
-        seen_entities = set()
-
-        for dist, idx in zip(distances, indices):
-            if idx == -1:
+        entity_results, chunk_results = [], []
+        for score, index in zip(scores, indices):
+            if index < 0:
                 continue
-
-            u, v, relation = self.triple_map[int(idx)]
-
-            u_data = self.graph.nodes.get(u, {})
-            v_data = self.graph.nodes.get(v, {})
-            u_name = self.stringify(u_data.get('properties', {}).get('name', None))
-            v_name = self.stringify(v_data.get('properties', {}).get('name', None))
-            entities = {
-                u: u_data,
-                v: v_data
-            }
-            for entity_id, node_data in entities.items():
-                if entity_id in seen_entities:
-                    continue
-                seen_entities.add(entity_id)
-                chunk_id = node_data.get('properties', {}).get('chunk id', None)
-                entity_name = node_data.get('properties', {}).get('name', "")
-
-                if chunk_id:
-                    entity_results.append({
-                        'entity_id': entity_id,
-                        'entity_name': entity_name,
-                        'triple_similarity': float(dist),
-                        'chunk_id': chunk_id,
-                        'retrieval_path': 'triple_faiss',
-                        'triple': (u_name, relation, v_name),
-                        'source_phase': 'unknown'
-                    })
-                    chunk_results.append({
-                        'chunk_id': chunk_id,
-                        'retrieval_path': 'chunk_faiss',
-                        'source_phase': 'unknown'
-                    })
-                else:
-                    entity_results.append({
-                        'entity_id': entity_id,
-                        'entity_name': entity_name,
-                        'triple_similarity': float(dist),
-                        'retrieval_path': 'triple_faiss',
-                        'triple': (u_name, relation, v_name),
-                        'source_phase': 'unknown'
-                    })
-
-
+            head, tail, relation = self.triple_map[int(index)]
+            endpoints = {node: self.graph.nodes[node]["properties"] for node in (head, tail)}
+            names = {node: self.stringify(prop.get("name", "")) for node, prop in endpoints.items()}
+            triple = (names[head], relation, names[tail])
+            sources = sorted({
+                chunk_id
+                for edge in self.graph.get_edge_data(head, tail).values()
+                if edge["relation"] == relation
+                for chunk_id in edge.get("source_chunk_ids", ())
+            })
+            for entity_id, properties in endpoints.items():
+                self._record_hit(entity_results, chunk_results, entity_id, names[entity_id],
+                                 sources or node_source_chunks(properties), "triple_faiss",
+                                 triple=triple, triple_similarity=float(score))
         return entity_results, chunk_results
-
 
     def _get_node_props_string(self, node_id: str) -> str:
         node_data = self.graph.nodes.get(node_id, {})
@@ -376,31 +288,18 @@ class SubgraphRetriever:
         for result in path2_chunk_results:
             result['source_phase'] = phase
 
-        all_entity_results = path1_entity_results + path2_entity_results
-        all_chunk_results = path1_chunk_results + path2_chunk_results
-        entity_unique = {}
-        for result in all_entity_results:
-            entity_id = result['entity_id']
-            if entity_id not in entity_unique:
-                entity_unique[entity_id] = result
-            else:
-                old_path = entity_unique[entity_id]['retrieval_path']
-                entity_unique[entity_id] = result
-                entity_unique[entity_id]['retrieval_path'] = f"{old_path}+{result['retrieval_path']}"
+        entity_hits = {}
+        for hit in path1_entity_results + path2_entity_results:
+            key = (hit["entity_id"], hit.get("triple"))
+            previous = entity_hits.get(key)
+            if previous is None or hit.get("triple_similarity", 0.0) > previous.get("triple_similarity", 0.0):
+                entity_hits[key] = hit
 
+        chunk_hits = {}
+        for hit in path1_chunk_results + path2_chunk_results:
+            chunk_hits.setdefault(hit["chunk_id"], hit)
 
-        chunk_unique = {}
-        for result in all_chunk_results:
-            chunk_id = result['chunk_id']
-            if chunk_id not in chunk_unique:
-                chunk_unique[chunk_id] = result
-
-        final_entity_results = entity_unique.values()
-        final_chunk_results = chunk_unique.values()
-        logger.info(f"✅ [{self.subgraph_name}] Full pipeline completed: {len(final_entity_results)} unique entities")
-        logger.info(f"✅ [{self.subgraph_name}] pipeline-3 completed: {len(final_chunk_results)} unique chunks")
-
-        return final_entity_results, final_chunk_results
+        return list(entity_hits.values()), list(chunk_hits.values())
 
 
     def _compute_nodes_hash(self) -> str:

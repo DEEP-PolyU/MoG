@@ -44,23 +44,14 @@ class ResultsFusionEngine:
             if 'entity' in entity_id:
                 all_entities.add(entity_id)
             chunk_id = result.get('chunk_id')
-            if not chunk_id:
-                raise ValueError(f"Result missing chunk_id: {result}")
-
-            if chunk_id not in chunk_id2text:
-                raise KeyError(f"chunk_id {chunk_id} not found in chunk_id2text mapping!")
-
-            if chunk_id not in chunk_dict:
-                chunk_dict[chunk_id] = {
-                    'chunk_text': chunk_id2text[chunk_id],
-                    'sources': source
-                }
+            if chunk_id:
+                add_chunk_retrieval_result_to_chunk_dict(result, source)
 
             triple = result.get('triple', None)
             if triple:
-                if triple not in triple_dict:
-
-                    triple_similarity = result.get('triple_similarity', 0.0)
+                triple_similarity = result.get('triple_similarity', 0.0)
+                previous = triple_dict.get(triple)
+                if previous is None or triple_similarity > previous['triple_similarity']:
                     triple_dict[triple] = {
                         'target_entity': result.get('entity_id'),
                         'triple_similarity': triple_similarity,
@@ -71,7 +62,7 @@ class ResultsFusionEngine:
             triple_path = result.get('triple_path', None)
             if triple_path:
                 path_str = " -> ".join(['({}, {}, {})'.format(*triple) for triple in triple_path])
-                if path_str not in triple_dict:
+                if path_str not in triple_path_list:
                     triple_path_list.append(path_str)
 
         for subGraph_id, results in entity_results.items():
@@ -132,8 +123,7 @@ class ResultsFusionEngine:
 
         sorted_triple_list = sorted(
             triple_dict.keys(),
-            key=lambda triple: triple_dict[triple]['triple_similarity'],
-            reverse=True
+            key=lambda triple: (-triple_dict[triple]['triple_similarity'], triple),
         )[:final_top_k]
 
         for i, triple in enumerate(sorted_triple_list):
@@ -150,7 +140,7 @@ class ResultsFusionEngine:
         final_triple_paths:List[Any]
     ) -> Dict[str, Any]:
         stats = {
-            'retrieved_entities': sum(len(r) for r in entity_results.values()),
+            'retrieved_entities': sum(len({hit['entity_id'] for hit in hits}) for hits in entity_results.values()),
             'final_chunk_count': len(final_chunk_ids),
             'final_triple_count': len(final_triples),
             'final_triple_path_count': len(final_triple_paths)

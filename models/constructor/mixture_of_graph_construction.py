@@ -49,7 +49,6 @@ class MixtureOfGraphConstructor:
                     f"to {graph_path} in {elapsed:.2f}s")
 
     def _save_preprocessed_graph(self, started):
-        self.triple_extraction.deduplicate_triples(self.graph)
         self.chunk_manager.all_chunks = self.all_chunks
         self.chunk_manager.save_chunks_to_file()
         self.graph.graph["chunk_store_sha256"] = file_sha256(self.chunk_manager.chunks_file)

@@ -6,6 +6,7 @@ from typing import Tuple, Any, Dict
 import time
 from ...utils import logger
 from ...utils.artifacts import atomic_writer
+from ...utils.provenance import node_source_chunks
 from .serializer import GraphSerializer
 
 class GraphIOUtils:
@@ -122,6 +123,8 @@ class GraphIOUtils:
                 "relation": GraphSerializer.make_json_serializable(data.get("relation", "related_to")),
                 "end_node": v_node_data,
             }
+            if data.get("source_chunk_ids"):
+                relationship["source_chunk_ids"] = sorted(set(data["source_chunk_ids"]))
             relationships.append(relationship)
 
         output = {
@@ -224,51 +227,57 @@ class GraphIOUtils:
                 self.add_node_to_graph_strict(graph, end_node_id, end_node_data)
                 added_nodes.add(end_node_id)
 
-            graph.add_edge(start_node_id, end_node_id, relation=relation)
+            properties = {"relation": relation}
+            if "source_chunk_ids" in rel:
+                properties["source_chunk_ids"] = rel["source_chunk_ids"]
+            graph.add_edge(start_node_id, end_node_id, **properties)
 
         logger.info(f" Successfully loaded graph: {graph.number_of_nodes()} nodes, {graph.number_of_edges()} edges")
         return graph
 
     def assign_unique_node_ids(self, graph: nx.MultiDiGraph) -> Tuple[nx.MultiDiGraph, Dict[str, str]]:
-        PRESERVE_LEVELS = {4}
         counters = {}
         id_mapping = {}
-        name_to_newid = {}
+        identities = {}
         new_graph = nx.MultiDiGraph()
         new_graph.graph.update(graph.graph)
 
         for old_node_id, node_data in graph.nodes(data=True):
-            name = node_data["properties"]["name"]
-            if isinstance(name, dict):
-                name = json.dumps(name, sort_keys=True)
-            else:
-                name = str(name)
-            level = node_data["level"]
-            label = node_data["label"]
-
-            if level in PRESERVE_LEVELS:
-                new_node_id = old_node_id
-                id_mapping[old_node_id] = new_node_id
-                new_graph.add_node(new_node_id, **node_data)
+            if node_data["level"] == 4:
+                id_mapping[old_node_id] = old_node_id
+                new_graph.add_node(old_node_id, **node_data)
                 continue
 
-            if name in name_to_newid:
-                new_node_id = name_to_newid[name]
-                id_mapping[old_node_id] = new_node_id
+            properties = node_data["properties"]
+            label = node_data["label"]
+            name_key = json.dumps(properties["name"], sort_keys=True, ensure_ascii=False)
+            identity = (label, str(properties.get("schema_type") or ""), name_key)
+            sources = node_source_chunks(properties)
+            if identity in identities:
+                new_node_id = identities[identity]
+                stored = new_graph.nodes[new_node_id]["properties"]
+                stored["source_chunk_ids"] = sorted(set(stored["source_chunk_ids"]) | set(sources))
+                if not stored.get("chunk id") and sources:
+                    stored["chunk id"] = sources[0]
             else:
-                if label not in counters:
-                    counters[label] = 0
-                new_node_id = f"{label}_{counters[label]}"
-                counters[label] += 1
+                index = counters.get(label, 0)
+                counters[label] = index + 1
+                new_node_id = f"{label}_{index}"
+                identities[identity] = new_node_id
+                canonical = {**properties, "node_id": new_node_id, "source_chunk_ids": sorted(set(sources))}
+                new_graph.add_node(new_node_id, **{**node_data, "properties": canonical})
+            id_mapping[old_node_id] = new_node_id
 
-                name_to_newid[name] = new_node_id
-                id_mapping[old_node_id] = new_node_id
-                new_graph.add_node(new_node_id, **node_data)
-
-        for u, v, k, edge_data in graph.edges(keys=True, data=True):
-            new_u = id_mapping[u]
-            new_v = id_mapping[v]
-            new_graph.add_edge(new_u, new_v, key=k, **edge_data)
+        for head, tail, edge in graph.edges(data=True):
+            new_head, new_tail = id_mapping[head], id_mapping[tail]
+            predicate = edge.get("relation", "related_to")
+            stored = new_graph.get_edge_data(new_head, new_tail, predicate)
+            if stored is None:
+                new_graph.add_edge(new_head, new_tail, key=predicate, **edge)
+            else:
+                sources = set(stored.get("source_chunk_ids", ())) | set(edge.get("source_chunk_ids", ()))
+                if sources:
+                    stored["source_chunk_ids"] = sorted(sources)
 
         return new_graph, id_mapping
 
