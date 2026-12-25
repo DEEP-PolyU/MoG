@@ -83,6 +83,32 @@ class FAISSConfig:
     max_workers: int = 4
     device: str = "cpu"
 
+
+@dataclass
+class ConditionalRetrievalConfig:
+    entity_budget_pct: float = 45.0
+    triple_budget_pct: float = 45.0
+    adjacency_budget_pct: float = 1.0
+    shards_per_hub: int = 12
+    selected_shards_per_hub: int = 2
+    experts_per_round: int = 5
+
+    def __post_init__(self):
+        for name in ("entity_budget_pct", "triple_budget_pct"):
+            value = getattr(self, name)
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < 50:
+                raise ValueError(f"{name} must be a percentage strictly between 0 and 50")
+        value = self.adjacency_budget_pct
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 <= value < self.triple_budget_pct:
+            raise ValueError("adjacency_budget_pct must be nonnegative and below triple_budget_pct")
+        for name in ("shards_per_hub", "selected_shards_per_hub", "experts_per_round"):
+            value = getattr(self, name)
+            if type(value) is not int or value < (0 if name == "experts_per_round" else 1):
+                raise ValueError(f"Invalid integer value for {name}")
+        if self.selected_shards_per_hub > self.shards_per_hub:
+            raise ValueError("selected_shards_per_hub cannot exceed shards_per_hub")
+
+
 @dataclass
 class RetrievalConfig:
     top_k: int = 5
@@ -90,6 +116,7 @@ class RetrievalConfig:
     similarity_threshold: float = 0.3
     enable_caching: bool = True
     faiss: FAISSConfig = field(default_factory=FAISSConfig)
+    conditional: ConditionalRetrievalConfig = field(default_factory=ConditionalRetrievalConfig)
 
 @dataclass
 class EmbeddingsConfig:
@@ -239,7 +266,8 @@ class ConfigManager:
 
         retrieval_data = self.config_data.get("retrieval", {}).copy()
         faiss_data = retrieval_data.pop("faiss", {})
-        self.retrieval = RetrievalConfig(faiss=FAISSConfig(**faiss_data), **retrieval_data)
+        conditional = ConditionalRetrievalConfig(**retrieval_data.pop("conditional", {}))
+        self.retrieval = RetrievalConfig(faiss=FAISSConfig(**faiss_data), conditional=conditional, **retrieval_data)
         
         embeddings_data = self.config_data.get("embeddings", {})
         self.embeddings = EmbeddingsConfig(**embeddings_data)

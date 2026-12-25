@@ -21,7 +21,8 @@ class EntityEmbeddingManager:
         graph,
         qa_encoder,
         chunk_id2text: Dict[str, str],
-        dataset_cache_dir: str
+        dataset_cache_dir: str,
+        build_index: bool = True,
     ):
         self.graph = graph
         self.model = qa_encoder
@@ -49,7 +50,8 @@ class EntityEmbeddingManager:
             self._build_entity_embeddings()
             self._save_embeddings_cache()
 
-        self._build_entity_faiss_index()
+        if build_index:
+            self._build_entity_faiss_index()
 
         self.triple_embeddings = {}
 

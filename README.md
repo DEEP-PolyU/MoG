@@ -99,6 +99,20 @@ python main.py --config config/mog_config.yaml \
 
 For the prebuilt release shown above, use `--construction_mode MoGBuild_maxE50` in step 3 or 3' to match the release directory. Construction is enabled by the explicit overrides in steps 1 and 2.
 
+## Conditional graph retrieval per sub-query
+
+```bash
+python main.py --config config/mog_config.yaml \
+  --datasets musique --construction_mode MoGBuild_maxE50 \
+  --retrieval_mode MoGConditionalRetrieval
+```
+
+The semantic Hub and the non-overlapping structural Hub supply entity hits. The sub-query selects semantic, structural, and Mixed shards for triple search by centroid similarity. Experts can supply either type of hit in two rounds. One-hop evidence comes from entity hits and has its own allowance within the triple budget.
+
+Each retrieval call creates a fresh budget. Both rounds and any one-hop expansion share that call's limits. Subsequent sub-queries and IRCoT queries get fresh limits. The defaults in `retrieval.conditional` cap entity and triple scans separately at 45% of the full graph counts, with 1% of all triple rows reserved for adjacency visits. The entity scope also includes accepted triple endpoints. Shard centroids are counted separately from graph rows.
+
+`MoGRetrieval` runs the original routing. Add `_irCoT-5` to the conditional mode to run IRCoT. Both modes read the same prebuilt graph and chunks. The conditional mode encodes the graph's distinct triples once into a versioned local matrix, then scores only the rows admitted to each query. The detailed QA output includes `search_scope_by_step` with scan limits, actual row counts, coverage, and the selected partitions.
+
 ## Run outputs and resume
 
 By default, each QA run writes a new result and retrieval file under `output/<project>/results/<construction_mode>/hub_<percentile>/`. Each run also records its code revision, input fingerprints and model settings.

@@ -26,6 +26,13 @@ retrieval:
     device: cpu
     max_workers: 4
   top_k: 20
+  conditional:
+    entity_budget_pct: 45.0
+    triple_budget_pct: 45.0
+    adjacency_budget_pct: 1.0
+    shards_per_hub: 12
+    selected_shards_per_hub: 2
+    experts_per_round: 5
 triggers:
   constructor_trigger: false
   retrieve_trigger: true

@@ -28,6 +28,7 @@ class MoGRetrievalResult:
     total_time: float
     phase_times: Dict[str, float]
     fusion_stats: Dict[str, Any]
+    search_scope: Optional[Dict[str, Any]] = None
 
 
 class MixtureOfGraphRetriever:
@@ -48,6 +49,8 @@ class MixtureOfGraphRetriever:
         logger.info("=" * 80)
 
         self.retrieval_mode = retrieval_mode
+        use_conditional = retrieval_mode.partition("_")[0] == "MoGConditionalRetrieval"
+        self.conditional_retriever = None
         self.fullRetrieval = False
         if "fullRetrieval" in retrieval_mode:
             self.fullRetrieval = True
@@ -92,7 +95,8 @@ class MixtureOfGraphRetriever:
             graph=self._graph,
             qa_encoder=self.qa_encoder,
             chunk_id2text=self.chunk_id2text,
-            dataset_cache_dir=dataset_cache_dir
+            dataset_cache_dir=dataset_cache_dir,
+            build_index=not use_conditional,
         )
 
         logger.warning("🚀 Initializing ChunkEmbeddingManager...")
@@ -103,7 +107,9 @@ class MixtureOfGraphRetriever:
             chunk_id2text=self.chunk_id2text,
             cache_dir=dataset_cache_dir
         )
-        if self.fullRetrieval:
+        if use_conditional:
+            self._init_conditional_retriever(mog_data)
+        elif self.fullRetrieval:
             logger.info("🔧 Initializing full-graph Retriever...")
 
             full_graph_cache_dir = os.path.join(self.cache_dir, dataset_name, "full_graph")
@@ -181,6 +187,27 @@ class MixtureOfGraphRetriever:
         logger.info("=" * 80)
         logger.info(" MixtureOfGraphRetriever initialization completed")
         logger.info("=" * 80)
+
+    def _init_conditional_retriever(self, mog_data):
+        from .modules.conditional_index import ConditionalGraphIndex
+        from .modules.conditional_retriever import ConditionalRetriever
+
+        self.subGraph_adapter = SubGraphDataAdapter(mog_data, mog_data["subGraphs"])
+        self.shared_subGraphs = self.subGraph_adapter.get_shared_subGraphs()
+        self.expert_subGraphs = self.subGraph_adapter.get_expert_subGraphs()
+        cache_dir = os.path.join(self.cache_dir, self.dataset_name, "conditional")
+        index = ConditionalGraphIndex(
+            self._graph, self.entity_embedding_manager.entity_embeddings, self.qa_encoder,
+            cache_dir if self.config.retrieval.enable_caching else None,
+            batch_size=self.config.embeddings.batch_size,
+        )
+        self.conditional_retriever = ConditionalRetriever(
+            index, self._build_hub_nodes_for_3hub(), self._build_expert_subgraph_nodes(),
+            self.config.retrieval.conditional, self.chunk_id2text,
+        )
+        self.fusion_engine = ResultsFusionEngine(
+            self.config, self.chunk_embedding_manager, self.entity_embedding_manager,
+        )
 
     def _build_shared_subgraph_nodes(self) -> Set[str]:
         shared_nodes = set()
@@ -297,7 +324,7 @@ class MixtureOfGraphRetriever:
             elif 'Structural' in comm_id:
                 structural_nodes.update(members)
                 logger.debug(f"  Added {len(members)} nodes to Structural Hub from {comm_id}")
-            elif 'Unassigned' in comm_id:
+            elif 'Unassigned' in comm_id or 'Mixed' in comm_id:
                 unassigned_nodes.update(members)
                 logger.debug(f"  Added {len(members)} nodes to Structural Hub from {comm_id}")
             else:
@@ -402,9 +429,33 @@ class MixtureOfGraphRetriever:
         return expert_id, entity_result, expert_chunk_result, None
 
     def retrieve(self, query: str, top_k: Optional[int] = None) -> MoGRetrievalResult:
+        if self.conditional_retriever is not None:
+            return self.retrieval_conditional_pipeline(query, top_k)
         logger.info(f"🌟 Starting r3Hub Retrieval (3 Hubs  MoG) (r3Hub)")
         return self.retrieval_r3Hub_pipeline(query, top_k)
 
+    def retrieval_conditional_pipeline(self, query, top_k=None):
+        started = time.perf_counter()
+        query_vector = self.qa_encoder.encode(query)
+        evidence = self.conditional_retriever.retrieve(query_vector, self.config.retrieval.top_k)
+        fusion_started = time.perf_counter()
+        query_tensor = torch.as_tensor(query_vector, dtype=torch.float32, device=self.device)
+        source_entities = {"conditional": evidence.entity_results}
+        chunk_ids, triples, paths, _ = self.fusion_engine.fuse_results(
+            source_entities, {"conditional": evidence.chunk_results}, query_tensor,
+            self.chunk_id2text, self.top_k if top_k is None else top_k,
+        )
+        finished = time.perf_counter()
+        scope = evidence.scope
+        logger.info(f"Conditional sub-query scanned {scope['entity_rows_scanned']}/{scope['total_entities']} "
+                    f"entity rows and {scope['triple_rows_scanned']}/{scope['total_triples']} triple rows")
+        return MoGRetrievalResult(
+            final_chunk_ids=chunk_ids, final_triples=triples, final_triple_paths=paths,
+            activated_experts=evidence.activated_experts, total_time=finished - started,
+            phase_times={**evidence.phase_times, "fusion": finished - fusion_started},
+            fusion_stats=self.fusion_engine.get_fusion_stats(source_entities, chunk_ids, triples, paths),
+            search_scope=scope,
+        )
 
 
     def retrieval_r3Hub_pipeline(self, query: str, top_k: Optional[int] = None) -> (MoGRetrievalResult, [], [], [], []):

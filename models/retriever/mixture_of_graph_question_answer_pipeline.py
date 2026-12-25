@@ -81,6 +81,9 @@ class MixtureOfGraphQuestionAnswerPipeline:
         processing_stats["retrieved_chunk_contents"].extend(chunk_contents)
         processing_stats["retrieved_triples"].extend(triple_strings)
         processing_stats["retrieved_triple_paths"].extend(retrieved_triple_paths)
+        search_scope = getattr(mog_result, "search_scope", None)
+        if search_scope is not None:
+            processing_stats["search_scope"] = {"query": retrieval_query, **search_scope}
 
         return chunk_contents, triple_strings, retrieved_triple_paths, processing_stats, retrieval_time
 
@@ -463,6 +466,14 @@ class MixtureOfGraphQuestionAnswerPipeline:
                 "retrieved_triple_paths": retrieved_triple_paths
             }
 
+            scopes = [
+                {"stage": stage, "step": step, **stats["search_scope"]}
+                for stage, trace in (("sub_query", processing_stats_for_all_sub_questions), ("ircot", processing_stats_ircot))
+                for step, stats in enumerate(trace, start=1)
+                if "search_scope" in stats
+            ]
+            if scopes:
+                retrieval_results["search_scope_by_step"] = scopes
             result_saver.save_question(result_data, retrieval_results)
 
         summary = result_saver.finalize(time.perf_counter() - task_start_time, total_questions)

@@ -1,0 +1,268 @@
+"""Budgeted graph retrieval for one sub-query."""
+from collections import Counter, defaultdict
+from dataclasses import dataclass
+from math import floor
+from time import perf_counter
+
+import numpy as np
+from sklearn.cluster import MiniBatchKMeans
+from threadpoolctl import threadpool_limits
+
+from .conditional_index import GraphPartition, row_bits, unit_vectors
+
+
+@dataclass
+class ConditionalEvidence:
+    entity_results: list
+    chunk_results: list
+    activated_experts: list
+    scope: dict
+    phase_times: dict
+
+
+class _SubquerySearch:
+    def __init__(self, index, query, settings, top_k):
+        self.index = index
+        self.query = query
+        self.top_k = top_k
+        self.total_entities = len(index.entity_ids)
+        self.total_triples = len(index.triple_keys)
+        self.entity_limit = floor(self.total_entities * settings.entity_budget_pct / 100)
+        self.triple_limit = floor(self.total_triples * settings.triple_budget_pct / 100)
+        self.adjacency_limit = floor(self.total_triples * settings.adjacency_budget_pct / 100)
+        self.entity_rows = 0
+        self.triple_index_rows = 0
+        self.entity_bits = 0
+        self.triple_bits = 0
+        self.endpoint_bits = 0
+        self.entity_partitions = set()
+        self.triple_partitions = set()
+        self.adjacent_rows = []
+        self.entity_hits = {}
+        self.triple_hits = {}
+        self.clues = set()
+        self.searches = []
+
+    def _add_fact(self, row, score):
+        head = int(self.index.triple_heads[row])
+        tail = int(self.index.triple_tails[row])
+        endpoints = self.endpoint_bits | (1 << head)
+        if tail >= 0:
+            endpoints |= 1 << tail
+        if (self.entity_bits | endpoints).bit_count() > self.entity_limit:
+            return
+        self.endpoint_bits = endpoints
+        self.clues.add(head)
+        if tail >= 0:
+            self.clues.add(tail)
+        self.triple_hits[row] = max(score, self.triple_hits.get(row, score))
+
+    def _expand(self, entity_row):
+        rows = self.index.outgoing[entity_row]
+        if not len(rows) or len(self.adjacent_rows) + len(rows) > self.adjacency_limit:
+            return
+        self.adjacent_rows.extend(rows.tolist())
+        scores = self.index.score_adjacent(rows, self.query)
+        for row, score in zip(rows, scores, strict=True):
+            self._add_fact(int(row), float(score))
+
+    def search_entities(self, view, stage, row_limit=None, *, expand=True):
+        cost = len(view.entities)
+        limit = self.entity_limit if row_limit is None else min(row_limit, self.entity_limit)
+        scope = self.entity_bits | view.entity_bits
+        if (not cost or view.entity_bits in self.entity_partitions or self.entity_rows + cost > limit
+                or (scope | self.endpoint_bits).bit_count() > self.entity_limit):
+            return False
+
+        self.entity_partitions.add(view.entity_bits)
+        self.entity_bits = scope
+        self.entity_rows += cost
+        self.searches.append({"stage": stage, "partition": view.name, "index": "entities", "rows": cost})
+        for row, score in self.index.search_entities(view, self.query, self.top_k):
+            if row not in self.entity_hits:
+                self.clues.add(row)
+                if expand:
+                    self._expand(row)
+            self.entity_hits[row] = max(score, self.entity_hits.get(row, score))
+        return True
+
+    def search_triples(self, view, stage):
+        cost = len(view.triples)
+        if (not cost or view.triple_bits in self.triple_partitions
+                or self.triple_index_rows + cost > self.triple_limit - self.adjacency_limit):
+            return False
+
+        self.triple_partitions.add(view.triple_bits)
+        self.triple_bits |= view.triple_bits
+        self.triple_index_rows += cost
+        self.searches.append({"stage": stage, "partition": view.name, "index": "triples", "rows": cost})
+        for row, score in self.index.search_triples(view, self.query, self.top_k):
+            self._add_fact(row, score)
+        return True
+
+    def scope(self, centroid_comparisons, first_experts, additional_experts):
+        adjacency_count = len(self.adjacent_rows)
+        triple_scan = self.triple_index_rows + adjacency_count
+        triple_bits = self.triple_bits | row_bits(np.asarray(self.adjacent_rows, dtype=np.int32), self.total_triples)
+        entity_scope = (self.entity_bits | self.endpoint_bits).bit_count()
+
+        def fraction(count, total):
+            return count / total if total else 0.0
+
+        return {
+            "budget_unit": "sub_query",
+            "total_entities": self.total_entities,
+            "total_triples": self.total_triples,
+            "entity_row_limit": self.entity_limit,
+            "triple_row_limit": self.triple_limit,
+            "adjacency_row_limit": self.adjacency_limit,
+            "entity_rows_scanned": self.entity_rows,
+            "triple_index_rows_scanned": self.triple_index_rows,
+            "adjacency_rows_scanned": adjacency_count,
+            "triple_rows_scanned": triple_scan,
+            "entity_scan_fraction": fraction(self.entity_rows, self.total_entities),
+            "triple_scan_fraction": fraction(triple_scan, self.total_triples),
+            "eligible_entity_count": self.entity_bits.bit_count(),
+            "entities_with_endpoints_count": entity_scope,
+            "eligible_triple_count": triple_bits.bit_count(),
+            "entity_scope_fraction": fraction(entity_scope, self.total_entities),
+            "triple_scope_fraction": fraction(triple_bits.bit_count(), self.total_triples),
+            "centroid_comparisons": centroid_comparisons,
+            "first_round_experts": first_experts,
+            "additional_experts": additional_experts,
+            "index_searches": self.searches,
+        }
+
+
+@dataclass(frozen=True)
+class _Hub:
+    core: GraphPartition
+    shards: tuple[GraphPartition, ...]
+    centers: np.ndarray
+
+
+class ConditionalRetriever:
+    def __init__(self, index, hubs, experts, settings, chunk_ids):
+        self.index = index
+        self.settings = settings
+        self.chunk_ids = set(chunk_ids)
+        semantic, structural, mixed = map(set, hubs)
+        structural.difference_update(semantic)
+        registered = semantic | structural | mixed
+        for members in experts.values():
+            registered.update(members)
+        mixed = (mixed | (set(index.entity_ids) - registered)) - semantic - structural
+        self.hubs = tuple(self._make_hub(name, members) for name, members in
+                          (("Semantic", semantic), ("Structural", structural), ("Mixed", mixed)))
+        self.experts = {
+            name: self.index.partition(name, experts[name])
+            for name in sorted(experts, key=self._expert_key)
+        }
+        self.expert_order = {name: index for index, name in enumerate(self.experts)}
+        self.entity_experts = defaultdict(list)
+        for name, partition in self.experts.items():
+            for entity in partition.entities.tolist():
+                self.entity_experts[entity].append(name)
+
+    @staticmethod
+    def _expert_key(name):
+        suffix = name.rsplit("_", 1)[-1]
+        return (0, int(suffix), name) if suffix.isdecimal() else (1, 0, name)
+
+    def _make_hub(self, name, members):
+        core = self.index.partition(name, members)
+        rows = core.entities
+        n_shards = min(len(rows), self.settings.shards_per_hub)
+        if not n_shards:
+            return _Hub(core, (), np.empty((0, self.index.dimension), dtype=np.float32))
+        if n_shards == len(rows):
+            labels = np.arange(n_shards)
+        else:
+            subset = np.random.default_rng(2990).choice(rows, min(len(rows), 6000), replace=False)
+            model = MiniBatchKMeans(n_clusters=n_shards, n_init=1, random_state=2990,
+                                    max_iter=20, batch_size=1024)
+            with threadpool_limits(limits=1):
+                model.fit(self.index.entity_vectors[subset])
+                labels = model.predict(self.index.entity_vectors[rows])
+            if len(set(labels)) == 1 and n_shards > 1:
+                labels = np.arange(len(rows)) * n_shards // len(rows)
+
+        shards, centers = [], []
+        for label in range(n_shards):
+            members = rows[labels == label]
+            if len(members):
+                shards.append(self.index.partition_by_rows(f"{name}/{label + 1}", members))
+                centers.append(self.index.entity_vectors[members].mean(axis=0))
+        return _Hub(core, tuple(shards), unit_vectors(np.stack(centers)))
+
+    def _search_hub_entities(self, search, routed_shards):
+        hub_cores = [hub.core for hub in self.hubs[:2]]
+        if sum(len(core.entities) for core in hub_cores) <= search.entity_limit:
+            for core in hub_cores:
+                search.search_entities(core, "hub", expand=False)
+            return
+
+        # Oversized hubs can still seed the query, with room for both families.
+        available = [shards for shards in routed_shards[:2] if shards]
+        for offset, shards in enumerate(available):
+            remaining = search.entity_limit - search.entity_rows
+            limit = search.entity_rows + remaining // (len(available) - offset)
+            for shard in shards:
+                if search.search_entities(shard, "hub", row_limit=limit, expand=False):
+                    break
+
+    def _activate(self, search, clues, stage):
+        contacts = Counter(name for entity in clues for name in self.entity_experts.get(entity, ()))
+        ordered = sorted(contacts, key=lambda name: (-contacts[name], self.expert_order[name]))
+        active = []
+        for name in ordered:
+            if len(active) >= self.settings.experts_per_round:
+                break
+            view = self.experts[name]
+            entities = search.search_entities(view, stage)
+            triples = search.search_triples(view, stage)
+            if entities or triples:
+                active.append(name)
+        return active
+
+    def retrieve(self, query_embedding, top_k):
+        started = perf_counter()
+        query = unit_vectors(np.asarray(query_embedding, dtype=np.float32))
+        search = _SubquerySearch(self.index, query, self.settings, top_k)
+        ranked_shards = [
+            [hub.shards[i] for i in np.argsort(-(hub.centers @ query), kind="stable")]
+            for hub in self.hubs
+        ]
+        self._search_hub_entities(search, ranked_shards)
+        for entity_row in search.entity_hits:
+            search._expand(entity_row)
+        for family, shards in enumerate(ranked_shards):
+            searched = 0
+            for shard in shards:
+                triples = search.search_triples(shard, "shard")
+                entities = family == 2 and (triples or not len(shard.triples)) and search.search_entities(shard, "shard")
+                searched += int(triples or entities)
+                if searched >= self.settings.selected_shards_per_hub:
+                    break
+        after_hubs = perf_counter()
+        hub_clues = search.clues.copy()
+        first = self._activate(search, hub_clues, "expert_initial")
+        after_first = perf_counter()
+        additional = self._activate(search, search.clues - hub_clues, "expert_additional")
+        after_additional = perf_counter()
+
+        evidence = [{"entity_id": self.index.entity_ids[row]} for row in sorted(search.clues)]
+        chunk_ids = set()
+        for row in search.entity_hits:
+            chunk_ids.update(self.index.node_sources[self.index.entity_ids[row]])
+        for row, score in search.triple_hits.items():
+            evidence.append({"entity_id": self.index.triple_keys[row][0],
+                             "triple": self.index.display_triple(row), "triple_similarity": score})
+            chunk_ids.update(self.index.triple_sources[row])
+        chunks = [{"chunk_id": chunk_id} for chunk_id in sorted(chunk_ids & self.chunk_ids)]
+        stats = search.scope(sum(map(len, ranked_shards)), first, additional)
+        return ConditionalEvidence(evidence, chunks, list(dict.fromkeys(first + additional)), stats, {
+            "hubs_and_shards": after_hubs - started,
+            "first_expert_round": after_first - after_hubs,
+            "additional_expert_round": after_additional - after_first,
+        })
