@@ -65,6 +65,8 @@ def parse_arguments(argv=None):
             parser.error(f"Invalid JSON for --override: {exc}")
         if not isinstance(args.override, dict):
             parser.error("--override must be a JSON object")
+    if args.resume and len(args.datasets) != 1:
+        parser.error("--resume takes a result file for one dataset")
     return args
 
 

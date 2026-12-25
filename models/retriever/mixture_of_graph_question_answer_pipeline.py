@@ -5,6 +5,7 @@ import os
 from ..utils import logger, LLMCompletionCall
 
 from .retrieval_utils import ResultSaver
+from .retrieval_utils.run_manifest import build_run_manifest
 
 
 CHAIN_REASONING_HEAD = """You are a factual question answering assistant. Answer the question based on the provided context and previous reasoning steps.
@@ -322,10 +323,11 @@ class MixtureOfGraphQuestionAnswerPipeline:
         return final_answer, processing_stats_ircot, step-1, generation_final_answer_time
 
     def mixture_of_graph_question_answer(self, config, graph_question_decomposer, MoG_retriever, qa_pairs, schema_path, resume_from=None, retrieval_mode=""):
-        task_start_time = 0
-        accuracy = 0
+        task_start_time = time.perf_counter()
         total_questions = len(qa_pairs)
         dataset_name = MoG_retriever.dataset_name
+        manifest = build_run_manifest(config, MoG_retriever, qa_pairs, schema_path,
+                                      graph_question_decomposer.llm_client, self.llm_client)
         result_saver = ResultSaver(
             dataset_name=dataset_name,
             algorithm="MoG",
@@ -333,16 +335,14 @@ class MixtureOfGraphQuestionAnswerPipeline:
             resume_from=resume_from,
             results_dir=self.config.output.results_dir,
             retrieval_mode = retrieval_mode,
-            top_k = self.config.retrieval.top_k
+            top_k=self.config.retrieval.top_k,
+            run_manifest=manifest,
         )
 
         logger.warning("🤖 Starting MoG Agent Retrieval Mode (IRCoT)")
         logger.warning(f"Processing {total_questions} questions with iterative retrieval")
         logger.warning("-" * 80)
 
-
-        skipped_count = 0
-        processed_count = 0
 
         for idx, qa in enumerate(qa_pairs):
             question_id = f"{dataset_name}_{idx}"
@@ -352,11 +352,9 @@ class MixtureOfGraphQuestionAnswerPipeline:
                 logger.warning(f"\n{'='*80}")
                 logger.warning(f"⏭️  Skipping Question {dataset_name}_{idx} in {total_questions} questions (already processed)")
                 logger.warning(f"{'='*80}")
-                skipped_count += 1
                 continue
 
             original_question = qa["question"]
-            processed_count += 1
             logger.warning(f"\n{'='*80}")
             logger.warning(f"🔍 Processing Question {dataset_name}_{idx} in {total_questions} questions")
             logger.warning(f"{'='*80}")
@@ -417,19 +415,12 @@ class MixtureOfGraphQuestionAnswerPipeline:
             eval_result = self.llm_client.eval(original_question, qa["answer"], final_answer)
             logger.info(f"📋 MoGAgent eval result: {eval_result}")
 
-            if eval_result == "1":
-                accuracy += 1
-
             logger.warning(f"Eval result: {'Correct ' if eval_result == '1' else 'Wrong ❌'}")
 
 
-            for stats_list in [processing_stats_ircot, processing_stats_for_all_sub_questions]:
-                for stats in stats_list:
-                    processing_stats["activated_experts"].extend(stats["activated_experts"])
-                    processing_stats["retrieved_chunks"].extend(stats["retrieved_chunks"])
-                    processing_stats["retrieved_chunk_contents"].extend(stats["retrieved_chunk_contents"])
-                    processing_stats["retrieved_triples"].extend(stats["retrieved_triples"])
-                    processing_stats["retrieved_triple_paths"].extend(stats["retrieved_triple_paths"])
+            for stats in processing_stats_ircot:
+                for key in processing_stats:
+                    processing_stats[key].extend(stats[key])
 
             activated_experts = list(set(processing_stats["activated_experts"]))
             retrieved_chunks = list(set(processing_stats["retrieved_chunks"]))
@@ -450,8 +441,6 @@ class MixtureOfGraphQuestionAnswerPipeline:
                 "retrieved_chunks_count": len(retrieved_chunks),
             }
 
-            result_saver.save_result(result_data)
-
             retrieval_results = {
                 "correct": 1 if eval_result == "1" else 0,
                 "question_id": f"{dataset_name}_{idx}",
@@ -468,39 +457,10 @@ class MixtureOfGraphQuestionAnswerPipeline:
                 "retrieved_triple_paths": retrieved_triple_paths
             }
 
-            result_saver.save_retrieval_data(retrieval_results)
+            result_saver.save_question(result_data, retrieval_results)
 
-
-
-
-        total_time = time.time() - task_start_time
-        avg_time = total_time / total_questions
-
-        total_hours = int(total_time // 3600)
-        total_minutes = int((total_time % 3600) // 60)
-        total_seconds = int(total_time % 60)
-
-        avg_hours = int(avg_time // 3600)
-        avg_minutes = int((avg_time % 3600) // 60)
-        avg_seconds = int(avg_time % 60)
-
-        logger.warning(f"\n{'='*80}")
-        logger.warning(f"FINAL RESULTS - MoGAgent Mode")
-        logger.warning(f"{'='*80}")
-        logger.warning(f"Overall Accuracy: {accuracy / total_questions * 100:.2f}% ({accuracy}/{total_questions})")
-        logger.warning(f"Average time taken: {avg_hours}h{avg_minutes}m{avg_seconds}s")
-        logger.warning(f"Total time: {total_hours}h{total_minutes}m{total_seconds}s")
-        logger.warning(f"{'='*80}")
-
-        result_saver.finalize(
-            accuracy=accuracy,
-            total_time=total_time,
-            total_questions=total_questions,
-            additional_stats={
-                "schema_path": schema_path,
-                "config": {
-                    "top_k": config.retrieval.top_k if hasattr(config.retrieval, 'top_k') else None
-                }
-            }
-        )
+        summary = result_saver.finalize(time.perf_counter() - task_start_time, total_questions)
+        if summary["accuracy"] is not None:
+            logger.warning(f"Overall accuracy: {summary['accuracy']:.2%} "
+                           f"({summary['correct']}/{summary['saved_questions']})")
 
