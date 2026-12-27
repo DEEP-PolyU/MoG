@@ -36,6 +36,7 @@ retrieval:
     selected_shards_per_hub: 6
     experts_per_round: 5
     graph_priority_top_k: 20
+    hub_exact_names: true
 triggers:
   constructor_trigger: false
   retrieve_trigger: true

@@ -92,6 +92,24 @@ class ConditionalRetrievalTests(unittest.TestCase):
         self.assertLessEqual(len([call for call in triples.call_args_list
                                   if call.args[0].name in repeated_labels]), 1)
 
+    def test_exact_hub_name_matches_are_charged_to_the_same_budget(self):
+        # Entity 21 is in Mixed. Entity 22 is only in an expert.
+        with patch.object(self.index, "search_entities", wraps=self.index.search_entities) as entities:
+            result = self.retriever.retrieve(entity_vector(6), 4, query_text="Which linked Ｅｎｔｉｔｙ 21 and Entity 22?")
+        first_view = entities.call_args_list[0].args[0]
+        self.assertEqual(first_view.name, "Mentioned entities")
+        self.assertEqual(first_view.entities.tolist(), [21])
+        self.assertEqual(first_view.triples.tolist(), [])
+        scope = result.scope
+        self.assertEqual(scope["index_searches"][0], {"stage": "mention", "partition": first_view.name,
+                                                     "index": "entities", "rows": 1})
+        self.assertEqual(scope["entity_rows_scanned"], sum(len(call.args[0].entities) for call in entities.call_args_list))
+        self.assertLessEqual(scope["entity_rows_scanned"], scope["entity_row_limit"])
+        self.assertLessEqual(scope["triple_rows_scanned"], scope["triple_row_limit"])
+        self.assertIn({"entity_id": "entity_21"}, result.entity_results)
+        no_exact = self.retriever.retrieve(entity_vector(6), 4, query_text="Entity 22?")
+        self.assertNotIn("mention", {event["stage"] for event in no_exact.scope["index_searches"]})
+
     def test_two_sub_queries_have_independent_budgets_and_can_cover_over_half_together(self):
         # Pin four distinct topic groups here to test scope accounting independently of clustering.
         class TopicClusters:

@@ -107,7 +107,9 @@ python main.py --config config/mog_config.yaml \
   --retrieval_mode MoGConditionalRetrieval
 ```
 
-The semantic Hub and the non-overlapping structural Hub supply entity hits. Each of the semantic, structural, and Mixed families has up to 36 shards. A sub-query uses centroid similarity to select up to six shards per family for triple search. Experts can supply either type of hit in two rounds. One-hop evidence comes from entity hits and has its own allowance within the triple budget.
+The semantic Hub and the non-overlapping structural Hub supply entity hits. Exact entity names mentioned in a sub-query can supply additional clues from the existing three Hubs. Matching uses normalized whole names, favors longer and less ambiguous names, and submits at most 48 entity rows to the same budget. The name lookup uses the loaded graph and needs no extra model. Set `retrieval.conditional.hub_exact_names: false` to disable it.
+
+Each of the semantic, structural, and Mixed families has up to 36 shards. A sub-query uses centroid similarity to select up to six shards per family for triple search. Experts can supply either type of hit in two rounds. One-hop evidence comes from entity hits and has its own allowance within the triple budget.
 
 Each retrieval call creates a fresh budget. Both rounds and any one-hop expansion share that call's limits. Subsequent sub-queries and IRCoT queries get fresh limits. The defaults in `retrieval.conditional` cap entity and triple scans separately at 45% of the full graph counts, with 1% of all triple rows reserved for adjacency visits. The entity scope also includes accepted triple endpoints. Shard centroids are counted separately from graph rows.
 

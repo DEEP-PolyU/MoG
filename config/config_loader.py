@@ -93,8 +93,11 @@ class ConditionalRetrievalConfig:
     selected_shards_per_hub: int = 6
     experts_per_round: int = 5
     graph_priority_top_k: int = 20
+    hub_exact_names: bool = True
 
     def __post_init__(self):
+        if type(self.hub_exact_names) is not bool:
+            raise ValueError("hub_exact_names must be a boolean")
         for name in ("entity_budget_pct", "triple_budget_pct"):
             value = getattr(self, name)
             if isinstance(value, bool) or not isinstance(value, (int, float)) or not 0 < value < 50:

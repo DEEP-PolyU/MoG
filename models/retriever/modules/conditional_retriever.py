@@ -2,13 +2,61 @@
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from math import floor
+import re
 from time import perf_counter
+import unicodedata
 
 import numpy as np
 from sklearn.cluster import MiniBatchKMeans
 from threadpoolctl import threadpool_limits
 
 from .conditional_index import GraphPartition, row_bits, unit_vectors
+
+
+_MAX_NAME_TERMS = 12
+_MAX_NAME_ROWS = 48
+_COMMON_NAME_TERMS = frozenset("a an and are by for in is of the was what who".split())
+_NAME_TERMS = re.compile(r"[^\W_]+")
+
+
+def _name_terms(text):
+    return tuple(_NAME_TERMS.findall(unicodedata.normalize("NFKC", text).casefold()))
+
+
+class _HubNames:
+    def __init__(self, index, hubs):
+        names = defaultdict(list)
+        rows = sorted({int(row) for hub in hubs for row in hub.core.entities})
+        for row in rows:
+            terms = _name_terms(index.node_names[index.entity_ids[row]])
+            if 0 < len(terms) <= _MAX_NAME_TERMS:
+                names[terms].append(row)
+        self.postings = {name: (len(rows), tuple(rows[:_MAX_NAME_ROWS])) for name, rows in names.items()}
+
+    def match(self, query_text):
+        terms = _name_terms(query_text)
+        mentions = []
+        for start, term in enumerate(terms):
+            for end in range(start + 1, min(start + _MAX_NAME_TERMS, len(terms)) + 1):
+                phrase = terms[start:end]
+                posting = self.postings.get(phrase)
+                if posting is None or (len(phrase) == 1 and term in _COMMON_NAME_TERMS):
+                    continue
+                count, rows = posting
+                strength = len(phrase), -count, sum(map(len, phrase))
+                mentions.append((strength, start, end, rows))
+
+        used_positions = set()
+        matched_rows = set()
+        for _, start, end, rows in sorted(mentions, key=lambda mention: mention[0], reverse=True):
+            positions = set(range(start, end))
+            if used_positions.intersection(positions):
+                continue
+            used_positions.update(positions)
+            matched_rows.update(rows[:_MAX_NAME_ROWS - len(matched_rows)])
+            if len(matched_rows) == _MAX_NAME_ROWS:
+                break
+        return sorted(matched_rows)
 
 
 @dataclass
@@ -155,6 +203,7 @@ class ConditionalRetriever:
         mixed = (mixed | (set(index.entity_ids) - registered)) - semantic - structural
         self.hubs = tuple(self._make_hub(name, members) for name, members in
                           (("Semantic", semantic), ("Structural", structural), ("Mixed", mixed)))
+        self.hub_names = _HubNames(index, self.hubs) if settings.hub_exact_names else None
         self.experts = {
             name: self.index.partition(name, experts[name])
             for name in sorted(experts, key=self._expert_key)
@@ -212,6 +261,19 @@ class ConditionalRetriever:
                 if search.search_entities(shard, "hub", row_limit=limit, expand=False):
                     break
 
+    def _search_named_entities(self, search, query_text):
+        matches = self.hub_names.match(query_text)
+        if not matches:
+            return
+        rows = np.asarray(matches, dtype=np.int32)
+        view = GraphPartition("Mentioned entities", rows, np.empty(0, dtype=np.int32),
+                              row_bits(rows, search.total_entities), 0)
+        hub_rows = sum(len(hub.core.entities) for hub in self.hubs[:2])
+        row_limit = search.entity_limit
+        if hub_rows <= row_limit:
+            row_limit -= hub_rows
+        search.search_entities(view, "mention", row_limit=row_limit, expand=False)
+
     def _activate(self, search, clues, stage):
         contacts = Counter(name for entity in clues for name in self.entity_experts.get(entity, ()))
         ordered = sorted(contacts, key=lambda name: (-contacts[name], self.expert_order[name]))
@@ -226,7 +288,7 @@ class ConditionalRetriever:
                 active.append(name)
         return active
 
-    def retrieve(self, query_embedding, top_k):
+    def retrieve(self, query_embedding, top_k, *, query_text=None):
         started = perf_counter()
         query = unit_vectors(np.asarray(query_embedding, dtype=np.float32))
         search = _SubquerySearch(self.index, query, self.settings, top_k)
@@ -234,6 +296,8 @@ class ConditionalRetriever:
             [hub.shards[i] for i in np.argsort(-(hub.centers @ query), kind="stable")]
             for hub in self.hubs
         ]
+        if query_text and self.hub_names is not None:
+            self._search_named_entities(search, query_text)
         self._search_hub_entities(search, ranked_shards)
         for entity_row in search.entity_hits:
             search._expand(entity_row)

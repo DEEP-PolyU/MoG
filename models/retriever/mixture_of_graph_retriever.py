@@ -437,7 +437,7 @@ class MixtureOfGraphRetriever:
     def retrieval_conditional_pipeline(self, query, top_k=None):
         started = time.perf_counter()
         query_vector = self.qa_encoder.encode(query)
-        evidence = self.conditional_retriever.retrieve(query_vector, self.config.retrieval.top_k)
+        evidence = self.conditional_retriever.retrieve(query_vector, self.config.retrieval.top_k, query_text=query)
         fusion_started = time.perf_counter()
         query_tensor = torch.as_tensor(query_vector, dtype=torch.float32, device=self.device)
         source_entities = {"conditional": evidence.entity_results}
