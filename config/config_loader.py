@@ -119,6 +119,7 @@ class RetrievalConfig:
     enable_caching: bool = True
     faiss: FAISSConfig = field(default_factory=FAISSConfig)
     conditional: ConditionalRetrievalConfig = field(default_factory=ConditionalRetrievalConfig)
+    final_context_top_k: int = 20
 
 @dataclass
 class EmbeddingsConfig:
@@ -299,6 +300,8 @@ class ConfigManager:
                 logger.warning(f"Schema path not found for {dataset_name}: {dataset_config.schema_path_base}")
         if self.retrieval.top_k <= 0:
             raise ValueError("top_k must be positive")
+        if type(self.retrieval.final_context_top_k) is not int or self.retrieval.final_context_top_k < 1:
+            raise ValueError("final_context_top_k must be a positive integer")
         if not 0 <= self.mixture_of_graph.hub_percentile <= 100:
             raise ValueError("hub_percentile must be between 0 and 100")
     

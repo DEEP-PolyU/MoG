@@ -115,6 +115,12 @@ The final ranking gives priority to passages linked to the 20 highest-scoring en
 
 `MoGRetrieval` runs the original routing. Add `_irCoT-5` to the conditional mode to run IRCoT. Both modes read the same prebuilt graph and chunks. The conditional mode encodes the graph's distinct triples once into a versioned local matrix, then scores only the rows admitted to each query. The detailed QA output includes `search_scope_by_step` with scan limits, actual row counts, coverage, and the selected partitions.
 
+## Original-question passages for generation
+
+Each sub-question retrieves and uses its own evidence to produce a sub-answer. To answer the original question, MoG merges those passages and deduplicates IDs and texts after normalizing whitespace. It scores each passage by cosine similarity to the original question plus 0.30 times its normalized overlap with informative terms in that question. Each term's weight is based on its frequency in the merged candidate pool. The answer prompt uses up to `retrieval.final_context_top_k` passages, which defaults to 20 and applies separately from the per-retrieval `retrieval.top_k`. The prompt also includes the sub-answers and deduplicated graph triples and paths.
+
+During IRCoT, newly retrieved passages join the same pool. MoG reuses the original-question embedding and earlier cosine scores, updates term frequencies, and presents the current Top-K in each reasoning or final-answer context. The detailed retrieval JSONL stores `final_chunk_ids` and `final_chunk_contents` in prompt order. The existing `retrieved_chunks` field records the full union of retrieved IDs.
+
 ## Run outputs and resume
 
 By default, each QA run writes a new result and retrieval file under `output/<project>/results/<construction_mode>/hub_<percentile>/`. Each run also records its code revision, input fingerprints and model settings.

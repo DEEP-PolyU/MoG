@@ -5,6 +5,7 @@ import os
 from ..utils import logger, LLMCompletionCall
 
 from .retrieval_utils import ResultSaver
+from .retrieval_utils.final_passage_ranker import FinalPassageRanker
 from .retrieval_utils.run_manifest import build_run_manifest
 
 
@@ -172,16 +173,30 @@ class MixtureOfGraphQuestionAnswerPipeline:
 
     def final_query_processing(self, MoG_retriever, sub_answers, original_question, top_k, processing_stats_sub_questions, retrieval_mode):
 
-        subq_text = "Initial analysis: " + "\n".join([
+        subq_text = "Initial analysis:\n" + "\n".join([
             f"Sub-question {item['step']}: {item['sub_question']}\n"
-            f"Sub-answer: {item['answer']}\n"
-            f"Retrieved: {item['retrieved']}\n"
+            f"Sub-answer: {item['answer']}"
             for item in sub_answers
         ])
+        ranker = FinalPassageRanker(
+            original_question, MoG_retriever.chunk_id2text,
+            MoG_retriever.chunk_embedding_manager, self.config.retrieval.final_context_top_k,
+        )
+        ranker.add(processing_stats_sub_questions["retrieved_chunks"])
+        selected_chunk_ids = ranker.top_ids()
+        retrieved_triples = list(dict.fromkeys(processing_stats_sub_questions["retrieved_triples"]))
+        retrieved_triple_paths = list(dict.fromkeys(processing_stats_sub_questions["retrieved_triple_paths"]))
+
+        def render_context():
+            chunk_contents = [MoG_retriever.chunk_id2text[chunk_id] for chunk_id in selected_chunk_ids]
+            return self.combine_retrieved_chunks_and_triples(chunk_contents, retrieved_triples, retrieved_triple_paths)
+
+        context = render_context()
 
         final_prompt = (
             f"{CHAIN_FINAL_HEAD}\n\n"
             f"Original Question: {original_question}\n{subq_text}\n"
+            f"{context}\n\n"
             f"{CHAIN_REASONING_HEAD}\n\n"
             f"Original Question: {original_question}\n"
             f"{CHAIN_FINAL_INSTRUCTION}\n"
@@ -199,36 +214,22 @@ class MixtureOfGraphQuestionAnswerPipeline:
             logger.warning("Using IRCoT with 3 max steps for final query processing.")
             max_steps = 3
         elif "irCoT-1" in retrieval_mode:
-            logger.warning("Using IRCoT with 3 max steps for final query processing.")
+            logger.warning("Using IRCoT with 1 max step for final query processing.")
             max_steps = 1
         else:
             logger.warning("Not using IRCoT for final query processing.")
             max_steps = 0
         step = 1
+        processing_stats_ircot = []
         if max_steps !=0:
-            subq_qa = "Initial analysis" + "\n".join([
-                f"Sub-question {item['step']}: {item['sub_question']}\n"
-                f"Sub-answer: {item['answer']}\n"
-                for item in sub_answers
-            ])
-
-            retrieved_chunk_contents = list(dict.fromkeys(processing_stats_sub_questions["retrieved_chunk_contents"]))
-            retrieved_triples = list(dict.fromkeys(processing_stats_sub_questions["retrieved_triples"]))
-            retrieved_triple_paths = list(dict.fromkeys(processing_stats_sub_questions["retrieved_triple_paths"]))
-
-            inited_thought = f"Original question: {original_question} " + subq_qa + f" Initial answer: {inited_answer}"
+            inited_thought = f"Original question: {original_question}\n{subq_text}\nInitial answer: {inited_answer}"
 
             logger.info(f"🚀 Starting IRCoT for question: {original_question}")
             thoughts = [inited_thought]
             current_query = original_question
-            processing_stats_ircot = []
             while step <= max_steps:
                 logger.warning(f"📝 IRCoT Step {step}/{max_steps}")
                 step += 1
-                context = "=== Triples ===\n" + "\n".join(retrieved_triples)
-                if retrieved_triple_paths:
-                    context += "\n=== Triple Paths ===\n" + "\n".join(retrieved_triple_paths)
-                context += "\n=== Chunks ===\n" + "\n".join(retrieved_chunk_contents)
 
                 ircot_prompt = f"""
                                 You are an expert knowledge assistant using iterative retrieval with chain-of-thought reasoning.
@@ -286,25 +287,16 @@ class MixtureOfGraphQuestionAnswerPipeline:
                                                                                                               processing_stats)
                     processing_stats_ircot.append(processing_stats)
 
-                    retrieved_chunk_contents.extend(chunk_contents)
-                    retrieved_triples.extend(triple_contents)
-                    retrieved_triple_paths.extend(triple_paths)
-
-                    retrieved_chunk_contents = list(dict.fromkeys(retrieved_chunk_contents))
-                    retrieved_triples = list(dict.fromkeys(retrieved_triples))
-                    retrieved_triple_paths = list(dict.fromkeys(retrieved_triple_paths))
-
+                    ranker.add(processing_stats["retrieved_chunks"])
+                    selected_chunk_ids = ranker.top_ids()
+                    retrieved_triples = list(dict.fromkeys(retrieved_triples + triple_contents))
+                    retrieved_triple_paths = list(dict.fromkeys(retrieved_triple_paths + triple_paths))
+                    context = render_context()
 
                     logger.info(f"Retrieved {len(triple_contents)} new triples, {len(chunk_contents)} new chunks, {len(triple_paths)} new triple paths")
                 else:
                     logger.info("No new query generated, stopping IRCoT")
                     break
-
-
-            final_context = "=== Triples ===\n" + "\n".join(retrieved_triples)
-            if retrieved_triple_paths:
-                final_context += "\n=== Triple Paths ===\n" + "\n".join(retrieved_triple_paths)
-            final_context += "\n=== Chunks ===\n" + "\n".join(retrieved_chunk_contents)
 
             final_prompt = f"""
                             You are an expert knowledge assistant. Your task is to answer the question based on the provided knowledge context.
@@ -318,7 +310,7 @@ class MixtureOfGraphQuestionAnswerPipeline:
                             Question: {original_question}
     
                             Knowledge Context:
-                            {final_context}
+                            {context}
                             
                             Previous Thoughts: {' | '.join(thoughts) if thoughts else 'None'}
                             Now, answer the question: {original_question} (be specific and direct):
@@ -326,10 +318,9 @@ class MixtureOfGraphQuestionAnswerPipeline:
             final_answer = self.llm_client.call_api(final_prompt).strip()
         else:
             final_answer = inited_answer
-            processing_stats_ircot = []
 
         logger.info(f"   Answer of original question {original_question} : {final_answer}")
-        return final_answer, processing_stats_ircot, step-1, generation_final_answer_time
+        return final_answer, processing_stats_ircot, step-1, generation_final_answer_time, selected_chunk_ids
 
     def mixture_of_graph_question_answer(self, config, graph_question_decomposer, MoG_retriever, qa_pairs, schema_path, resume_from=None, retrieval_mode=""):
         task_start_time = time.perf_counter()
@@ -407,8 +398,11 @@ class MixtureOfGraphQuestionAnswerPipeline:
                 processing_stats["retrieved_triples"].extend(stats["retrieved_triples"])
                 processing_stats["retrieved_triple_paths"].extend(stats["retrieved_triple_paths"])
 
-            final_answer, processing_stats_ircot, ircotstep, generation_final_answer_time = self.final_query_processing(
-                MoG_retriever, sub_answers, original_question, config.retrieval.top_k, processing_stats, retrieval_mode)
+            final_answer, processing_stats_ircot, ircotstep, generation_final_answer_time, final_chunk_ids = (
+                self.final_query_processing(
+                    MoG_retriever, sub_answers, original_question, config.retrieval.top_k, processing_stats, retrieval_mode,
+                )
+            )
 
             question_time = time.time() - question_start_time
 
@@ -448,6 +442,7 @@ class MixtureOfGraphQuestionAnswerPipeline:
                 "activated_experts": activated_experts,
                 "retrieved_triples_count": len(retrieved_triples),
                 "retrieved_chunks_count": len(retrieved_chunks),
+                "final_chunks_count": len(final_chunk_ids),
             }
 
             retrieval_results = {
@@ -462,6 +457,8 @@ class MixtureOfGraphQuestionAnswerPipeline:
                 "retrieved_chunk_contents": list(set(processing_stats["retrieved_chunk_contents"])),
                 "retrieved_triples": retrieved_triples,
                 "retrieved_chunks": retrieved_chunks,
+                "final_chunk_ids": final_chunk_ids,
+                "final_chunk_contents": [MoG_retriever.chunk_id2text[chunk_id] for chunk_id in final_chunk_ids],
                 "retrieved_triple_paths_count": len(retrieved_triple_paths),
                 "retrieved_triple_paths": retrieved_triple_paths
             }

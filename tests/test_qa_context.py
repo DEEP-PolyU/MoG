@@ -2,38 +2,120 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from models.retriever.mixture_of_graph_question_answer_pipeline import MixtureOfGraphQuestionAnswerPipeline
 from models.retriever.modules.graph_agentic_decomposer import GraphAgenticDecomposer
+from models.retriever.retrieval_utils.final_passage_ranker import FinalPassageRanker
 
 
 class QAContextTests(unittest.TestCase):
-    def test_base_and_ircot_prompts_keep_complete_triples(self):
-        model = SimpleNamespace(call_api=unittest.mock.Mock(
-            side_effect=["France", "Initial answer", "The new query is: Which city?", "Final answer"],
-        ))
-        config = SimpleNamespace(output=SimpleNamespace(results_dir="unused"))
+    @staticmethod
+    def make_pipeline(responses):
+        model = SimpleNamespace(call_api=Mock(side_effect=responses))
+        config = SimpleNamespace(output=SimpleNamespace(results_dir="unused"),
+                                 retrieval=SimpleNamespace(final_context_top_k=20))
         with patch("models.retriever.mixture_of_graph_question_answer_pipeline.LLMCompletionCall",
                    return_value=model):
-            pipeline = MixtureOfGraphQuestionAnswerPipeline(config)
+            return MixtureOfGraphQuestionAnswerPipeline(config), model
+
+    @staticmethod
+    def make_embeddings(scores):
+        return SimpleNamespace(
+            get_chunk_embedding=lambda chunk_id: scores.get(chunk_id),
+            encode_query=Mock(return_value="original question vector"),
+            batch_chunk_similarity=Mock(
+                side_effect=lambda *, query_embedding, chunk_id_list: {
+                    chunk_id: scores[chunk_id] for chunk_id in chunk_id_list
+                },
+            ),
+        )
+
+    def test_base_and_ircot_prompts_keep_complete_triples(self):
+        pipeline, model = self.make_pipeline(
+            ["France", "Initial answer", "The new query is: Which city?", "Final answer"],
+        )
         result = SimpleNamespace(final_chunk_ids=["a"], final_triples=[("Paris", "in", "France")],
                                  final_triple_paths=[], activated_experts=[])
-        retriever = SimpleNamespace(retrieve=lambda *_args, **_kwargs: result, chunk_id2text={"a":"A passage"})
+        additional = SimpleNamespace(**{**vars(result), "final_chunk_ids": ["a", "b"]})
+        embeddings = self.make_embeddings({"a": 0.4, "b": 0.9})
+        retriever = SimpleNamespace(
+            retrieve=Mock(side_effect=[result, additional]),
+            chunk_id2text={"a": "First passage.", "b": "Additional passage."},
+            chunk_embedding_manager=embeddings,
+        )
         subs, trace, *_ = pipeline.iterative_subquestions_processing(
             retriever, ["Which country?"], 20, "Where is Paris?",
         )
-        answer, _, steps, _ = pipeline.final_query_processing(
+        answer, _, steps, _, selected = pipeline.final_query_processing(
             retriever, subs, "Where is Paris?", 20, trace[0], "MoGRetrieval_irCoT-1",
         )
         self.assertEqual(answer, "Final answer")
         self.assertEqual(steps, 1)
+        self.assertEqual(selected, ["b", "a"])
         self.assertEqual(trace[0]["retrieved_triples"], ["(Paris, in, France)"])
         self.assertEqual(model.call_api.call_count, 4)
+        prompts = [call.args[0] for call in model.call_api.call_args_list]
+        self.assertNotIn("Additional passage.", prompts[-2])
+        self.assertLess(prompts[-1].index("Additional passage."), prompts[-1].index("First passage."))
+        embeddings.encode_query.assert_called_once_with("Where is Paris?")
+        self.assertEqual(
+            [call.kwargs["chunk_id_list"] for call in embeddings.batch_chunk_similarity.call_args_list],
+            [["a"], ["b"]],
+        )
         for call in model.call_api.call_args_list:
             prompt = call.args[0]
             self.assertIn("(Paris, in, France)", prompt)
             self.assertNotIn("((, P, a)", prompt)
+
+    def test_final_prompt_ranks_a_deduplicated_union_against_the_original_question(self):
+        pipeline, model = self.make_pipeline(["First answer", "Second answer", "Final answer"])
+        original = "How are the two places connected?"
+        first_ids = [f"first-{i:02d}" for i in range(20)]
+        texts = {chunk_id: f"Passage {i:02d} from the first step." for i, chunk_id in enumerate(first_ids)}
+        texts.update({"copy": "Passage 19   from the first step.", "late": "The connection between both places."})
+        scores = {chunk_id: 0.2 + i / 100 for i, chunk_id in enumerate(first_ids)}
+        scores.update({"copy": scores[first_ids[-1]], "late": 0.99})
+        embeddings = self.make_embeddings(scores)
+        initial = SimpleNamespace(final_chunk_ids=first_ids, final_triples=[("A", "linked", "B")],
+                                  final_triple_paths=["A -> B"], activated_experts=[])
+        second = SimpleNamespace(**{**vars(initial), "final_chunk_ids": ["copy", first_ids[-1], "late"]})
+        retriever = SimpleNamespace(retrieve=Mock(side_effect=[initial, second]), chunk_id2text=texts,
+                                    chunk_embedding_manager=embeddings)
+        subs, trace, *_ = pipeline.iterative_subquestions_processing(
+            retriever, ["First sub-question?", "Second sub-question?"], 20, original,
+        )
+        combined = {field: trace[0][field] + trace[1][field] for field in trace[0]}
+        answer, _, _, _, selected = pipeline.final_query_processing(
+            retriever, subs, original, 20, combined, "MoGConditionalRetrieval",
+        )
+        final_prompt = model.call_api.call_args.args[0]
+        self.assertEqual(answer, "Final answer")
+        self.assertEqual(selected, ["late", *reversed(first_ids[1:])])
+        self.assertEqual(final_prompt.count("\nChunk "), 20)
+        self.assertEqual(final_prompt.count("(A, linked, B)"), 1)
+        self.assertEqual(final_prompt.count("A -> B"), 1)
+        self.assertNotIn(texts[first_ids[0]], final_prompt)
+        self.assertIn(texts[first_ids[0]], model.call_api.call_args_list[0].args[0])
+        self.assertIn("Sub-answer: First answer", final_prompt)
+        self.assertIn("Sub-answer: Second answer", final_prompt)
+        self.assertEqual([call.args[0] for call in retriever.retrieve.call_args_list],
+                         ["First sub-question?", "First answer, Second sub-question?"])
+        embeddings.encode_query.assert_called_once_with(original)
+        self.assertEqual(embeddings.batch_chunk_similarity.call_args.kwargs["chunk_id_list"], [*first_ids, "late"])
+
+    def test_final_ranking_boosts_original_question_terms_in_the_merged_pool(self):
+        texts = {
+            "dense-only": "A Hudson County city was chartered.",
+            "support": "Hoboken was founded in 1849.",
+        }
+        embeddings = self.make_embeddings({"dense-only": 0.84, "support": 0.73})
+        ranker = FinalPassageRanker("When was Hoboken founded?", texts, embeddings, 1)
+        ranker.add(["dense-only"])
+        self.assertEqual(ranker.top_ids(), ["dense-only"])
+        ranker.add(["support"])
+        self.assertEqual(ranker.top_ids(), ["support"])
+        embeddings.encode_query.assert_called_once_with("When was Hoboken founded?")
 
     def test_bad_decomposition_still_retrieves_original_question(self):
         config = SimpleNamespace(output=SimpleNamespace(results_dir="unused"))
