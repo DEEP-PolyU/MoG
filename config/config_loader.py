@@ -120,6 +120,7 @@ class RetrievalConfig:
     faiss: FAISSConfig = field(default_factory=FAISSConfig)
     conditional: ConditionalRetrievalConfig = field(default_factory=ConditionalRetrievalConfig)
     final_context_top_k: int = 20
+    final_original_question_slots: int = 6
 
 @dataclass
 class EmbeddingsConfig:
@@ -302,6 +303,8 @@ class ConfigManager:
             raise ValueError("top_k must be positive")
         if type(self.retrieval.final_context_top_k) is not int or self.retrieval.final_context_top_k < 1:
             raise ValueError("final_context_top_k must be a positive integer")
+        if type(self.retrieval.final_original_question_slots) is not int or self.retrieval.final_original_question_slots < 0:
+            raise ValueError("final_original_question_slots must be a nonnegative integer")
         if not 0 <= self.mixture_of_graph.hub_percentile <= 100:
             raise ValueError("hub_percentile must be between 0 and 100")
     

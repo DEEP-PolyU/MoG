@@ -14,7 +14,7 @@ class QAContextTests(unittest.TestCase):
     def make_pipeline(responses):
         model = SimpleNamespace(call_api=Mock(side_effect=responses))
         config = SimpleNamespace(output=SimpleNamespace(results_dir="unused"),
-                                 retrieval=SimpleNamespace(final_context_top_k=20))
+                                 retrieval=SimpleNamespace(final_context_top_k=20, final_original_question_slots=6))
         with patch("models.retriever.mixture_of_graph_question_answer_pipeline.LLMCompletionCall",
                    return_value=model):
             return MixtureOfGraphQuestionAnswerPipeline(config), model
@@ -49,6 +49,7 @@ class QAContextTests(unittest.TestCase):
         )
         answer, _, steps, _, selected = pipeline.final_query_processing(
             retriever, subs, "Where is Paris?", 20, trace[0], "MoGRetrieval_irCoT-1",
+            per_step_chunk_ids=[trace[0]["retrieved_chunks"]],
         )
         self.assertEqual(answer, "Final answer")
         self.assertEqual(steps, 1)
@@ -88,14 +89,16 @@ class QAContextTests(unittest.TestCase):
         combined = {field: trace[0][field] + trace[1][field] for field in trace[0]}
         answer, _, _, _, selected = pipeline.final_query_processing(
             retriever, subs, original, 20, combined, "MoGConditionalRetrieval",
+            per_step_chunk_ids=[row["retrieved_chunks"] for row in trace],
         )
         final_prompt = model.call_api.call_args.args[0]
         self.assertEqual(answer, "Final answer")
-        self.assertEqual(selected, ["late", *reversed(first_ids[1:])])
+        self.assertEqual(selected, ["late", *reversed(first_ids[15:]), *reversed(first_ids[:14])])
         self.assertEqual(final_prompt.count("\nChunk "), 20)
         self.assertEqual(final_prompt.count("(A, linked, B)"), 1)
         self.assertEqual(final_prompt.count("A -> B"), 1)
-        self.assertNotIn(texts[first_ids[0]], final_prompt)
+        self.assertIn(texts[first_ids[0]], final_prompt)
+        self.assertNotIn(texts[first_ids[14]], final_prompt)
         self.assertIn(texts[first_ids[0]], model.call_api.call_args_list[0].args[0])
         self.assertIn("Sub-answer: First answer", final_prompt)
         self.assertIn("Sub-answer: Second answer", final_prompt)
@@ -103,6 +106,38 @@ class QAContextTests(unittest.TestCase):
                          ["First sub-question?", "First answer, Second sub-question?"])
         embeddings.encode_query.assert_called_once_with(original)
         self.assertEqual(embeddings.batch_chunk_similarity.call_args.kwargs["chunk_id_list"], [*first_ids, "late"])
+
+    def test_high_original_ranks_and_distinct_passages_from_each_step_get_slots(self):
+        texts = {"a": "One", "alias": " One ", "b": "Two", "c": "Three", "d": "Four", "e": "Five"}
+        scores = {"a": 0.99, "alias": 0.99, "b": 0.9, "c": 0.8, "d": 0.7, "e": 0.6}
+        ranker = FinalPassageRanker("Question?", texts, self.make_embeddings(scores), 3)
+        ranker.add(texts)
+        step_lists = [["a", "d", "b"], ["alias", "e", "c"]]
+
+        self.assertEqual(ranker.top_ids(step_lists, original_slots=1), ["a", "d", "e"])
+        self.assertEqual(ranker.top_ids(step_lists, original_slots=2), ["a", "b", "d"])
+        self.assertEqual(ranker.top_ids(step_lists, original_slots=3), ["a", "b", "c"])
+
+    def test_ircot_list_can_reserve_a_passage_in_the_final_context(self):
+        pipeline, model = self.make_pipeline(["Initial", "The new query is: Follow-up?", "Final"])
+        pipeline.config.retrieval.final_context_top_k = 3
+        pipeline.config.retrieval.final_original_question_slots = 1
+        first_passages = ["a", "b", "c"]
+        first = {"retrieved_chunks": first_passages, "retrieved_triples": [], "retrieved_triple_paths": []}
+        retriever = SimpleNamespace(
+            retrieve=Mock(return_value=SimpleNamespace(final_chunk_ids=["bridge"], final_triples=[],
+                                                       final_triple_paths=[], activated_experts=[])),
+            chunk_id2text={"a": "one", "b": "two", "c": "three", "bridge": "four"},
+            chunk_embedding_manager=self.make_embeddings({"a": 0.99, "b": 0.9, "c": 0.8, "bridge": 0.1}),
+        )
+
+        _, _, _, _, selected = pipeline.final_query_processing(
+            retriever, [], "Question?", 20, first, "MoGConditionalRetrieval_irCoT-1",
+            per_step_chunk_ids=[first_passages],
+        )
+
+        self.assertEqual(selected, ["a", "b", "bridge"])
+        self.assertIn("Chunk 3: four", model.call_api.call_args.args[0])
 
     def test_final_ranking_boosts_original_question_terms_in_the_merged_pool(self):
         texts = {

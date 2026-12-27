@@ -48,6 +48,12 @@ class ConfigTests(unittest.TestCase):
             restored = ConfigManager(path, "MoGBuild", overrides={"mixture_of_graph": {"hub_percentile": 92}})
             self.assertEqual(restored.output.hub_path_name, "hub_92")
 
+    def test_final_original_question_slots_can_be_overridden(self):
+        config = ConfigManager(overrides={"retrieval": {"final_original_question_slots": 4}})
+        self.assertEqual(config.retrieval.final_original_question_slots, 4)
+        with self.assertRaisesRegex(ValueError, "final_original_question_slots"):
+            config.override_config({"retrieval": {"final_original_question_slots": -1}})
+
 
 if __name__ == "__main__":
     unittest.main()

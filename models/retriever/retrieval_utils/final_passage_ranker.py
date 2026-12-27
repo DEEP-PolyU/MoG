@@ -1,6 +1,7 @@
 """Rank accumulated passages against the original question."""
 
 from collections import Counter
+from itertools import zip_longest
 from math import fsum, isfinite, log1p
 import re
 
@@ -54,7 +55,7 @@ class FinalPassageRanker:
                 self._scored_by_text[text] = (chunk_id, score, matched_terms)
                 self._document_frequencies.update(matched_terms)
 
-    def top_ids(self):
+    def top_ids(self, passage_lists=(), *, original_slots=6):
         candidate_count = len(self._scored_by_text)
         term_weights = {
             term: log1p((candidate_count - count + 0.5) / (count + 0.5))
@@ -67,5 +68,25 @@ class FinalPassageRanker:
             keyword_score = fsum(term_weights[term] for term in matched_terms) / total_weight
             return -(similarity + _KEYWORD_WEIGHT * keyword_score), chunk_id
 
-        ranked = sorted(self._scored_by_text.values(), key=rank_key)
-        return [chunk_id for chunk_id, _, _ in ranked[:self.top_k]]
+        ranked = [chunk_id for chunk_id, _, _ in sorted(self._scored_by_text.values(), key=rank_key)]
+        original_slots = min(original_slots, self.top_k)
+        if not passage_lists or len(ranked) <= self.top_k or original_slots == self.top_k:
+            return ranked[:self.top_k]
+
+        # Reserve the best matches to the original question, then take one rank at a time
+        # across sub-queries and skip passages already selected.
+        selected = set(ranked[:original_slots])
+        for layer in zip_longest(*passage_lists):
+            for chunk_id in layer:
+                text = passage_identity(self.chunk_id2text.get(chunk_id, ""))
+                if text in self._scored_by_text:
+                    selected.add(self._scored_by_text[text][0])
+                if len(selected) == self.top_k:
+                    break
+            if len(selected) == self.top_k:
+                break
+        for chunk_id in ranked:
+            if len(selected) == self.top_k:
+                break
+            selected.add(chunk_id)
+        return [chunk_id for chunk_id in ranked if chunk_id in selected]
