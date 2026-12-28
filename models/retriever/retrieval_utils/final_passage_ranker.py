@@ -4,6 +4,7 @@ from collections import Counter
 from itertools import zip_longest
 from math import fsum, isfinite, log1p
 import re
+import unicodedata
 
 
 _STOP_WORDS = frozenset(
@@ -11,6 +12,7 @@ _STOP_WORDS = frozenset(
     "were what when where which who with".split()
 )
 _KEYWORD_WEIGHT = 0.30
+_STEP_MATCH_WEIGHT = 30
 
 
 def passage_identity(text):
@@ -19,6 +21,30 @@ def passage_identity(text):
 
 def _terms(text):
     return set(re.findall(r"[^\W_]+", text.casefold()))
+
+
+def _step_words(text):
+    return re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", text).casefold())
+
+
+def _rank_step(passages, terms, original_terms, other_terms, matches):
+    # Terms introduced during decomposition can connect two hops even when the
+    # original question never mentions the intermediate entity.
+    introduced = terms - original_terms
+    local_size = max(len(terms), 1)
+    introduced_size = max(len(introduced), 1)
+
+    def rank_key(item):
+        rank, text = item
+        words, opening = matches[text]
+        local = len(words & terms) / local_size
+        lead = len(opening & terms) / local_size
+        new_terms = len(words & introduced) / introduced_size
+        linked = min(len(words & other_terms), 2) / 2
+        score = local + 0.5 * lead + 0.5 * (linked + new_terms)
+        return rank - _STEP_MATCH_WEIGHT * score
+
+    return [text for _, text in sorted(enumerate(passages), key=rank_key)]
 
 
 class FinalPassageRanker:
@@ -55,7 +81,27 @@ class FinalPassageRanker:
                 self._scored_by_text[text] = (chunk_id, score, matched_terms)
                 self._document_frequencies.update(matched_terms)
 
-    def top_ids(self, passage_lists=(), *, original_slots=6):
+    def _rerank_steps(self, lists, step_queries):
+        original_terms = set(_step_words(self.original_question)) - _STOP_WORDS
+        queries = [set(_step_words(query)) - _STOP_WORDS for query in step_queries]
+        all_terms = set().union(*queries)
+        matches = {}
+        available = set()
+        for text in self._scored_by_text:
+            words = _step_words(text)
+            matched = all_terms.intersection(words)
+            matches[text] = (matched, set(words[:10]))
+            available.update(matched)
+
+        reranked = []
+        for passages, terms in zip(lists, queries, strict=True):
+            local = terms & available
+            other = all_terms - original_terms - terms
+            scored = [text for text in passages if text in matches]
+            reranked.append(_rank_step(scored, local, original_terms, other, matches))
+        return reranked
+
+    def top_ids(self, passage_lists=(), *, original_slots=4, step_queries=()):
         candidate_count = len(self._scored_by_text)
         term_weights = {
             term: log1p((candidate_count - count + 0.5) / (count + 0.5))
@@ -73,12 +119,19 @@ class FinalPassageRanker:
         if not passage_lists or len(ranked) <= self.top_k or original_slots == self.top_k:
             return ranked[:self.top_k]
 
+        # Canonical texts keep aliases from taking additional slots across steps.
+        lists = [
+            [passage_identity(self.chunk_id2text.get(cid, "")) for cid in group]
+            for group in passage_lists
+        ]
+        if len(lists) == len(step_queries) and all(step_queries):
+            lists = self._rerank_steps(lists, step_queries)
+
         # Reserve the best matches to the original question, then take one rank at a time
         # across sub-queries and skip passages already selected.
         selected = set(ranked[:original_slots])
-        for layer in zip_longest(*passage_lists):
-            for chunk_id in layer:
-                text = passage_identity(self.chunk_id2text.get(chunk_id, ""))
+        for layer in zip_longest(*lists):
+            for text in layer:
                 if text in self._scored_by_text:
                     selected.add(self._scored_by_text[text][0])
                 if len(selected) == self.top_k:

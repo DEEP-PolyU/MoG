@@ -49,10 +49,13 @@ class ConfigTests(unittest.TestCase):
             self.assertEqual(restored.output.hub_path_name, "hub_92")
 
     def test_final_original_question_slots_can_be_overridden(self):
-        config = ConfigManager(overrides={"retrieval": {"final_original_question_slots": 4}})
-        self.assertEqual(config.retrieval.final_original_question_slots, 4)
+        config = ConfigManager(overrides={"retrieval": {"final_original_question_slots": 6, "final_step_rerank": False}})
+        self.assertEqual(config.retrieval.final_original_question_slots, 6)
+        self.assertFalse(config.retrieval.final_step_rerank)
         with self.assertRaisesRegex(ValueError, "final_original_question_slots"):
             config.override_config({"retrieval": {"final_original_question_slots": -1}})
+        with self.assertRaisesRegex(ValueError, "final_step_rerank"):
+            config.override_config({"retrieval": {"final_step_rerank": "false"}})
 
 
 if __name__ == "__main__":

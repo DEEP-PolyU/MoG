@@ -164,6 +164,7 @@ class MixtureOfGraphQuestionAnswerPipeline:
 
             sub_answers.append({
                 "sub_question": sub_question,
+                "retrieval_query": retrieval_query,
                 "retrieved": context,
                 "answer": answer,
                 "step": i + 1
@@ -184,9 +185,15 @@ class MixtureOfGraphQuestionAnswerPipeline:
             MoG_retriever.chunk_embedding_manager, self.config.retrieval.final_context_top_k,
         )
         passage_lists = list(per_step_chunk_ids)
+        step_queries = [item.get("retrieval_query") for item in sub_answers]
         original_slots = self.config.retrieval.final_original_question_slots
+
+        def select_passages():
+            queries = step_queries if self.config.retrieval.final_step_rerank else ()
+            return ranker.top_ids(passage_lists, original_slots=original_slots, step_queries=queries)
+
         ranker.add(processing_stats_sub_questions["retrieved_chunks"])
-        selected_chunk_ids = ranker.top_ids(passage_lists, original_slots=original_slots)
+        selected_chunk_ids = select_passages()
         retrieved_triples = list(dict.fromkeys(processing_stats_sub_questions["retrieved_triples"]))
         retrieved_triple_paths = list(dict.fromkeys(processing_stats_sub_questions["retrieved_triple_paths"]))
 
@@ -293,7 +300,8 @@ class MixtureOfGraphQuestionAnswerPipeline:
                     new_chunk_ids = processing_stats["retrieved_chunks"]
                     ranker.add(new_chunk_ids)
                     passage_lists.append(new_chunk_ids)
-                    selected_chunk_ids = ranker.top_ids(passage_lists, original_slots=original_slots)
+                    step_queries.append(current_query)
+                    selected_chunk_ids = select_passages()
                     retrieved_triples = list(dict.fromkeys(retrieved_triples + triple_contents))
                     retrieved_triple_paths = list(dict.fromkeys(retrieved_triple_paths + triple_paths))
                     context = render_context()

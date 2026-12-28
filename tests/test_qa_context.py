@@ -13,8 +13,8 @@ class QAContextTests(unittest.TestCase):
     @staticmethod
     def make_pipeline(responses):
         model = SimpleNamespace(call_api=Mock(side_effect=responses))
-        config = SimpleNamespace(output=SimpleNamespace(results_dir="unused"),
-                                 retrieval=SimpleNamespace(final_context_top_k=20, final_original_question_slots=6))
+        retrieval = SimpleNamespace(final_context_top_k=20, final_original_question_slots=6, final_step_rerank=True)
+        config = SimpleNamespace(output=SimpleNamespace(results_dir="unused"), retrieval=retrieval)
         with patch("models.retriever.mixture_of_graph_question_answer_pipeline.LLMCompletionCall",
                    return_value=model):
             return MixtureOfGraphQuestionAnswerPipeline(config), model
@@ -139,6 +139,36 @@ class QAContextTests(unittest.TestCase):
         self.assertEqual(selected, ["a", "b", "bridge"])
         self.assertIn("Chunk 3: four", model.call_api.call_args.args[0])
 
+    def test_augmented_query_recovers_bridge_without_changing_step_contexts(self):
+        pipeline, model = self.make_pipeline(["Cedar Valley", "Ava", "Final", "Control"])
+        pipeline.config.retrieval.final_context_top_k = 3
+        pipeline.config.retrieval.final_original_question_slots = 1
+        first = SimpleNamespace(final_chunk_ids=["lead", "anchor"], final_triples=[],
+                                final_triple_paths=[], activated_experts=[])
+        second = SimpleNamespace(**{**vars(first), "final_chunk_ids": ["other", "copy", "bridge"]})
+        texts = {"anchor": "The tallest peak.", "lead": "Elevation data.", "other": "Unrelated place.",
+                 "copy": "Elevation  data.", "bridge": "Cedar Valley was settled by Ava."}
+        embeddings = self.make_embeddings({"anchor": 0.9, "lead": 0.8, "copy": 0.8, "other": 0.6, "bridge": 0.2})
+        retriever = SimpleNamespace(retrieve=Mock(side_effect=[first, second]), chunk_id2text=texts,
+                                    chunk_embedding_manager=embeddings)
+        original = "Who settled near the tallest peak?"
+        subs, trace, *_ = pipeline.iterative_subquestions_processing(
+            retriever, ["Which region?", "Who lived there?"], 20, original,
+        )
+        groups = [step["retrieved_chunks"] for step in trace]
+        combined = {key: trace[0][key] + trace[1][key] for key in trace[0]}
+        self.assertEqual(subs[1]["retrieval_query"], "Cedar Valley, Who lived there?")
+        self.assertIn("Chunk 1: Unrelated place.", model.call_api.call_args.args[0])
+        for enabled, expected in ((True, "bridge"), (False, "other")):
+            pipeline.config.retrieval.final_step_rerank = enabled
+            *_, selected = pipeline.final_query_processing(
+                retriever, subs, original, 20, combined, "MoGConditionalRetrieval", per_step_chunk_ids=groups,
+            )
+            self.assertEqual(selected, ["anchor", "lead", expected])
+            self.assertIn(f"Chunk 3: {texts[expected]}", model.call_api.call_args.args[0])
+        self.assertEqual(groups, [["lead", "anchor"], ["other", "copy", "bridge"]])
+        self.assertEqual(retriever.retrieve.call_count, 2)
+
     def test_final_ranking_boosts_original_question_terms_in_the_merged_pool(self):
         texts = {
             "dense-only": "A Hudson County city was chartered.",
@@ -151,6 +181,19 @@ class QAContextTests(unittest.TestCase):
         ranker.add(["support"])
         self.assertEqual(ranker.top_ids(), ["support"])
         embeddings.encode_query.assert_called_once_with("When was Hoboken founded?")
+
+    def test_cross_step_terms_can_promote_a_link_without_duplicating_text_aliases(self):
+        texts = {"a": "Peak", "b": "Trail to hill", "c": "Trail to Cedar Valley",
+                 "alias": "Trail  to Cedar Valley", "d": "Cedar Valley location"}
+        scores = {"a": 0.9, "b": 0.8, "c": 0.4, "alias": 0.4, "d": 0.6}
+        ranker = FinalPassageRanker("Peak?", texts, self.make_embeddings(scores), 3)
+        ranker.add(texts)
+        lists = [["b", "c"], ["d", "alias"]]
+        self.assertEqual(ranker.top_ids(lists, original_slots=1), ["a", "b", "d"])
+        queries = ["Trail?", "Cedar Valley location?"]
+        self.assertEqual(ranker.top_ids(lists, original_slots=1, step_queries=queries), ["a", "d", "c"])
+        self.assertEqual(ranker.top_ids(lists, original_slots=1, step_queries=["Trail?", None]),
+                         ["a", "b", "d"])
 
     def test_bad_decomposition_still_retrieves_original_question(self):
         config = SimpleNamespace(output=SimpleNamespace(results_dir="unused"))

@@ -27,7 +27,8 @@ retrieval:
     max_workers: 4
   top_k: 20
   final_context_top_k: 20
-  final_original_question_slots: 6
+  final_original_question_slots: 4
+  final_step_rerank: true
   conditional:
     entity_budget_pct: 45.0
     triple_budget_pct: 45.0
