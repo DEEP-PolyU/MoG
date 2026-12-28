@@ -125,6 +125,7 @@ class RetrievalConfig:
     final_context_top_k: int = 20
     final_original_question_slots: int = 4
     final_step_rerank: bool = True
+    final_refine_tail: bool = True
 
 @dataclass
 class EmbeddingsConfig:
@@ -311,6 +312,8 @@ class ConfigManager:
             raise ValueError("final_original_question_slots must be a nonnegative integer")
         if type(self.retrieval.final_step_rerank) is not bool:
             raise ValueError("final_step_rerank must be a boolean")
+        if type(self.retrieval.final_refine_tail) is not bool:
+            raise ValueError("final_refine_tail must be a boolean")
         if not 0 <= self.mixture_of_graph.hub_percentile <= 100:
             raise ValueError("hub_percentile must be between 0 and 100")
     

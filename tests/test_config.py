@@ -48,6 +48,14 @@ class ConfigTests(unittest.TestCase):
             restored = ConfigManager(path, "MoGBuild", overrides={"mixture_of_graph": {"hub_percentile": 92}})
             self.assertEqual(restored.output.hub_path_name, "hub_92")
 
+    def test_final_tail_refinement_accepts_only_booleans(self):
+        config = ConfigManager()
+        self.assertTrue(config.retrieval.final_refine_tail)
+        config.override_config({"retrieval": {"final_refine_tail": False}})
+        self.assertFalse(config.retrieval.final_refine_tail)
+        with self.assertRaisesRegex(ValueError, "final_refine_tail"):
+            config.override_config({"retrieval": {"final_refine_tail": "false"}})
+
     def test_final_original_question_slots_can_be_overridden(self):
         config = ConfigManager(overrides={"retrieval": {"final_original_question_slots": 6, "final_step_rerank": False}})
         self.assertEqual(config.retrieval.final_original_question_slots, 6)

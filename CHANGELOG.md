@@ -1,5 +1,13 @@
 # MoG retrieval changelog
 
+## mog-final-evidence-v3
+
+- Branch from `mog-final-evidence-v2` (`d4132bb`). Limit changes to the last two admission slots before final sorting. Keep the four original-question slots, the cap of 20 and the original-question display order.
+- Prioritize unambiguous acronym expansions and pairs of passages corroborated by a separate original-question match. Protect agreement with raw interleaving and require a higher original-question score for a near miss to replace a weaker tail passage.
+- Apply the same rule after each IRCoT retrieval. The stored graph, routing, separate 45% budgets, per-step contexts, previous-answer augmentation and prompts are unchanged.
+- Add the boolean `retrieval.final_refine_tail` switch. Disable it to recover v2 under the default configuration. Test the fallback, incomplete queries, alias handling, small contexts, ambiguous names, and ranking checks.
+- In a fixed replay of 50 MuSiQue questions, complete coverage rose from 36 to 42 without IRCoT and 37 to 43 with saved IRCoT queries. This sample guided development. The effect on generated answers and new IRCoT trajectories is unknown.
+
 ## mog-final-evidence-v2
 
 - Capture the actual retrieval query for each step, including prior-answer augmentation, and pass it to final evidence selection. Append each additional IRCoT query with its corresponding passage list.

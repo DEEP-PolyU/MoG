@@ -6,14 +6,17 @@ from unittest.mock import Mock, patch
 
 from models.retriever.mixture_of_graph_question_answer_pipeline import MixtureOfGraphQuestionAnswerPipeline
 from models.retriever.modules.graph_agentic_decomposer import GraphAgenticDecomposer
-from models.retriever.retrieval_utils.final_passage_ranker import FinalPassageRanker
+from models.retriever.retrieval_utils.final_passage_ranker import (
+    FinalPassageRanker, _evidence_anchors, _refine_tail,
+)
 
 
 class QAContextTests(unittest.TestCase):
     @staticmethod
     def make_pipeline(responses):
         model = SimpleNamespace(call_api=Mock(side_effect=responses))
-        retrieval = SimpleNamespace(final_context_top_k=20, final_original_question_slots=6, final_step_rerank=True)
+        retrieval = SimpleNamespace(final_context_top_k=20, final_original_question_slots=6,
+                                    final_step_rerank=True, final_refine_tail=True)
         config = SimpleNamespace(output=SimpleNamespace(results_dir="unused"), retrieval=retrieval)
         with patch("models.retriever.mixture_of_graph_question_answer_pipeline.LLMCompletionCall",
                    return_value=model):
@@ -194,6 +197,44 @@ class QAContextTests(unittest.TestCase):
         self.assertEqual(ranker.top_ids(lists, original_slots=1, step_queries=queries), ["a", "d", "c"])
         self.assertEqual(ranker.top_ids(lists, original_slots=1, step_queries=["Trail?", None]),
                          ["a", "b", "d"])
+
+    def test_tail_keeps_the_core_and_requires_both_ranks_for_a_near_miss(self):
+        order = ["anchor", "core", "shared", "weak", "rescue", "other"]
+        ranked = ["anchor", "rescue", "weak", "core", "shared", "other"]
+        groups = [["anchor", "rescue", "shared", "other", "core", "weak"]]
+        self.assertEqual(_refine_tail(order, groups, ranked, 1, 4, []),
+                         ["anchor", "core", "shared", "rescue"])
+        self.assertEqual(_refine_tail(order, groups, order, 1, 4, []), order[:4])
+        self.assertEqual(_refine_tail(order, [order], ranked, 1, 4, []), order[:4])
+        self.assertEqual(_refine_tail(order, groups, ranked, 3, 4, ["other", "rescue"]),
+                         ["anchor", "core", "shared", "other"])
+
+    def test_shared_name_requires_unique_corroboration_outside_the_named_passages(self):
+        head = "The book includes several detailed maps of Cedar Valley."
+        first = "History of Cedar Valley describes the settlement in Cedar Valley."
+        second = "Geography of Cedar Valley covers the rivers of Cedar Valley."
+        texts = [head, first, second]
+        self.assertEqual(_evidence_anchors("Who settled there?", ["Which town?"], texts, 1),
+                         [first, second])
+        for query, passages in [
+                ("cedar valley", texts), ("town", ["Another place", first, second]),
+                ("town", [head, first, "Geography of Cedar Valley"]),
+                ("town", texts + ["Climate of Cedar Valley near Cedar Valley"])]:
+            self.assertEqual(_evidence_anchors("Where?", [query], passages, 1), [])
+
+    def test_unique_acronym_expansion_respects_aliases_and_v2_switch(self):
+        texts = {"a": "Background.", "b": "Second.", "c": "Third.", "d": "Royal Air Museum.",
+                 "alias": "Royal  Air Museum."}
+        ranker = FinalPassageRanker("Who founded RAM?", texts,
+                                    self.make_embeddings(dict(a=.8, b=.7, c=.6, d=.5, alias=.4)), 3)
+        ranker.add(texts)
+        groups = [["a", "b", "c", "d"], ["a", "b", "c", "alias"]]
+        kwargs = dict(original_slots=1, step_queries=["Where?", "When?"])
+        self.assertEqual(ranker.top_ids(groups, refine_tail=False, **kwargs), ["a", "b", "c"])
+        self.assertEqual(ranker.top_ids(groups, **kwargs), ["a", "b", "d"])
+        self.assertEqual(ranker.top_ids(groups, original_slots=1, step_queries=["Where?", None]),
+                         ["a", "b", "c"])
+        self.assertEqual(_evidence_anchors("RAM?", [], ["Royal Air Museum", "River Art Map"], 1), [])
 
     def test_bad_decomposition_still_retrieves_original_question(self):
         config = SimpleNamespace(output=SimpleNamespace(results_dir="unused"))

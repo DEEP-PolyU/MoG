@@ -190,7 +190,10 @@ class MixtureOfGraphQuestionAnswerPipeline:
 
         def select_passages():
             queries = step_queries if self.config.retrieval.final_step_rerank else ()
-            return ranker.top_ids(passage_lists, original_slots=original_slots, step_queries=queries)
+            return ranker.top_ids(
+                passage_lists, original_slots=original_slots, step_queries=queries,
+                refine_tail=self.config.retrieval.final_refine_tail,
+            )
 
         ranker.add(processing_stats_sub_questions["retrieved_chunks"])
         selected_chunk_ids = select_passages()
