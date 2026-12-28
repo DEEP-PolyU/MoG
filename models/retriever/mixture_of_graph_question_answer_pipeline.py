@@ -27,6 +27,17 @@ CHAIN_FINAL_INSTRUCTION = """Output ONLY the final answer to the Original Questi
 Do not include any reasoning process, sub-question answers, or explanations.
 Provide a comprehensive and accurate final answer:"""
 
+FLASH_FINAL_INSTRUCTION = (
+    "Before answering, identify exactly what the original question asks for. "
+    "Follow each link in the question and check how the relevant facts connect. "
+    "Treat the sub-answers as provisional. If a sub-answer points to a different person, "
+    "place, event, or date, prefer the facts supported by the passages and triples for the entity "
+    "described in the original question. Check the requested relationship and every identifying "
+    "condition before choosing the answer.\n"
+    "Return only the shortest complete final answer, with the full name or the requested date "
+    "precision when needed. Omit reasoning and explanation."
+)
+
 
 def _format_triple(triple):
     if isinstance(triple, str):
@@ -37,7 +48,8 @@ def _format_triple(triple):
 
 class MixtureOfGraphQuestionAnswerPipeline:
     def __init__(self, config):
-        self.llm_client = LLMCompletionCall(config.output.results_dir)
+        options = {"thinking": False} if getattr(config.retrieval, "flash_final_reasoning", False) else {}
+        self.llm_client = LLMCompletionCall(config.output.results_dir, **options)
         self.config=config
 
 
@@ -206,32 +218,36 @@ class MixtureOfGraphQuestionAnswerPipeline:
 
         context = render_context()
 
+        if "irCoT-5" in retrieval_mode:
+            max_steps = 5
+        elif "irCoT-3" in retrieval_mode:
+            max_steps = 3
+        elif "irCoT-1" in retrieval_mode:
+            max_steps = 1
+        else:
+            max_steps = 0
+        use_flash_reasoning = max_steps == 0 and getattr(self.config.retrieval, "flash_final_reasoning", False)
+        instruction = FLASH_FINAL_INSTRUCTION if use_flash_reasoning else CHAIN_FINAL_INSTRUCTION
+        llm_options = {"thinking": True} if use_flash_reasoning else {}
+
         final_prompt = (
             f"{CHAIN_FINAL_HEAD}\n\n"
             f"Original Question: {original_question}\n{subq_text}\n"
             f"{context}\n\n"
             f"{CHAIN_REASONING_HEAD}\n\n"
             f"Original Question: {original_question}\n"
-            f"{CHAIN_FINAL_INSTRUCTION}\n"
+            f"{instruction}\n"
         )
 
         retrieval_start_final_answer_generation = time.time()
 
-        inited_answer = self.llm_client.call_api(final_prompt).strip()
+        inited_answer = self.llm_client.call_api(final_prompt, **llm_options).strip()
         generation_final_answer_time = time.time() - retrieval_start_final_answer_generation
 
-        if "irCoT-5" in retrieval_mode:
-            logger.warning("Using IRCoT with 5 max steps for final query processing.")
-            max_steps = 5
-        elif "irCoT-3" in retrieval_mode:
-            logger.warning("Using IRCoT with 3 max steps for final query processing.")
-            max_steps = 3
-        elif "irCoT-1" in retrieval_mode:
-            logger.warning("Using IRCoT with 1 max step for final query processing.")
-            max_steps = 1
+        if max_steps:
+            logger.warning(f"Using IRCoT with {max_steps} max steps for final query processing.")
         else:
             logger.warning("Not using IRCoT for final query processing.")
-            max_steps = 0
         step = 1
         processing_stats_ircot = []
         if max_steps !=0:

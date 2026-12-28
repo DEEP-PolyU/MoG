@@ -56,6 +56,14 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "final_refine_tail"):
             config.override_config({"retrieval": {"final_refine_tail": "false"}})
 
+    def test_flash_final_reasoning_is_opt_in_and_boolean(self):
+        config = ConfigManager()
+        self.assertFalse(config.retrieval.flash_final_reasoning)
+        config.override_config({"retrieval": {"flash_final_reasoning": True}})
+        self.assertTrue(config.retrieval.flash_final_reasoning)
+        with self.assertRaisesRegex(ValueError, "flash_final_reasoning"):
+            config.override_config({"retrieval": {"flash_final_reasoning": "true"}})
+
     def test_final_original_question_slots_can_be_overridden(self):
         config = ConfigManager(overrides={"retrieval": {"final_original_question_slots": 6, "final_step_rerank": False}})
         self.assertEqual(config.retrieval.final_original_question_slots, 6)

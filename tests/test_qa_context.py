@@ -4,7 +4,9 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
-from models.retriever.mixture_of_graph_question_answer_pipeline import MixtureOfGraphQuestionAnswerPipeline
+from models.retriever.mixture_of_graph_question_answer_pipeline import (
+    CHAIN_FINAL_INSTRUCTION, FLASH_FINAL_INSTRUCTION, MixtureOfGraphQuestionAnswerPipeline,
+)
 from models.retriever.modules.graph_agentic_decomposer import GraphAgenticDecomposer
 from models.retriever.retrieval_utils.final_passage_ranker import (
     FinalPassageRanker, _evidence_anchors, _refine_tail,
@@ -71,6 +73,32 @@ class QAContextTests(unittest.TestCase):
             prompt = call.args[0]
             self.assertIn("(Paris, in, France)", prompt)
             self.assertNotIn("((, P, a)", prompt)
+
+    def test_flash_reasoning_only_changes_the_standalone_final_answer(self):
+        pipeline, model = self.make_pipeline([
+            "short answer", "first draft", "So the answer is: enough", "final answer",
+        ])
+        pipeline.config.retrieval.flash_final_reasoning = True
+        retriever = SimpleNamespace(chunk_id2text={"a": "Evidence."},
+                                    chunk_embedding_manager=self.make_embeddings({"a": .5}),
+                                    retrieve=Mock())
+        trace = {"retrieved_chunks": ["a"], "retrieved_triples": [], "retrieved_triple_paths": []}
+        sub = [{"step": 1, "sub_question": "Where?", "retrieval_query": "Where?", "answer": "Here"}]
+        *_, selected = pipeline.final_query_processing(
+            retriever, sub, "Which place?", 20, trace, "MoGConditionalRetrieval",
+            per_step_chunk_ids=[["a"]],
+        )
+        self.assertEqual(selected, ["a"])
+        self.assertTrue(model.call_api.call_args.args[0].endswith(FLASH_FINAL_INSTRUCTION + "\n"))
+        self.assertEqual(model.call_api.call_args.kwargs, {"thinking": True})
+        pipeline.final_query_processing(
+            retriever, sub, "Which place?", 20, trace, "MoGConditionalRetrieval_irCoT-1",
+            per_step_chunk_ids=[["a"]],
+        )
+        initial = model.call_api.call_args_list[1]
+        self.assertTrue(initial.args[0].endswith(CHAIN_FINAL_INSTRUCTION + "\n"))
+        self.assertTrue(all(not call.kwargs for call in model.call_api.call_args_list[1:]))
+        retriever.retrieve.assert_not_called()
 
     def test_final_prompt_ranks_a_deduplicated_union_against_the_original_question(self):
         pipeline, model = self.make_pipeline(["First answer", "Second answer", "Final answer"])

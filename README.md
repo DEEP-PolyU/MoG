@@ -133,6 +133,8 @@ Set `retrieval.final_step_rerank` to `false` and `retrieval.final_original_quest
 
 During IRCoT, newly retrieved passages join the same pool. MoG reuses the original-question embedding and earlier cosine scores, updates term frequencies, and presents the current Top-K in each reasoning or final-answer context. The detailed retrieval JSONL stores `final_chunk_ids` and `final_chunk_contents` in prompt order. The existing `retrieved_chunks` field records the full union of retrieved IDs.
 
+For `deepseek-v4.1-flash-1017`, set `retrieval.flash_final_reasoning` to `true` to use the evidence synthesis instruction and enable model thinking in the ordinary final-answer request. This is a single generation request on the selected passages. The setting uses explicit disabled thinking for the other stages, including IRCoT. The default is off. To turn it on through the CLI, pass `--override '{"retrieval":{"flash_final_reasoning":true}}'` with the conditional retrieval mode and the corresponding Flash endpoint configuration.
+
 ## Run outputs and resume
 
 By default, each QA run writes a new result and retrieval file under `output/<project>/results/<construction_mode>/hub_<percentile>/`. Each run also records its code revision, input fingerprints and model settings.

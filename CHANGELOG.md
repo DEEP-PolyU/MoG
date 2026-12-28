@@ -1,5 +1,11 @@
 # MoG retrieval changelog
 
+## mog-flash-answer-v1
+
+- Add the optional `retrieval.flash_final_reasoning` setting for `deepseek-v4.1-flash-1017`. Ordinary final answers cross-check the question's links and use the model's thinking mode on a single request.
+- Keep thinking disabled for decomposition, sub-answers, judging and IRCoT under this setting. Use the ordinary model and prompt defaults when the setting is disabled.
+- Retain the v3 evidence selection and graph limits. The final-answer variant was first evaluated against archived contexts from the fresh 3 × 50 Flash run.
+
 ## mog-flash-eval-v1
 
 - Add a separate offline evaluation package under `tools/flash_eval` based on `mog-final-evidence-v3` (`cfae60e`). Retrieval, prompts and graph configuration are unchanged.

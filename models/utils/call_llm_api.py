@@ -11,14 +11,18 @@ from .logger import logger
 
 load_dotenv()
 
+FLASH_MODEL = "deepseek-v4.1-flash-1017"
+
 
 class LLMCompletionCall:
-    def __init__(self, results_dir):
+    def __init__(self, results_dir, *, thinking=None):
         load_dotenv('llm.env', override=True)
 
         self.llm_model = os.getenv("LLM_MODEL")
         self.llm_base_url = os.getenv("LLM_BASE_URL")
         self.llm_api_key = os.getenv("LLM_API_KEY")
+        self.default_thinking = thinking
+        self._validate_thinking(thinking)
         logger.warning(f"Call {self.llm_model} from {self.llm_base_url}")
         if not self.llm_api_key:
             raise ValueError("LLM API key not provided")
@@ -30,14 +34,24 @@ class LLMCompletionCall:
 
         self.client = OpenAI(base_url=self.llm_base_url, api_key=self.llm_api_key)
 
-    def call_api(self, content: str) -> str:
+    def _validate_thinking(self, thinking):
+        if thinking is not None and (type(thinking) is not bool or self.llm_model != FLASH_MODEL):
+            raise ValueError(f"Explicit thinking requires a boolean and {FLASH_MODEL}")
+
+    def call_api(self, content: str, *, thinking=None) -> str:
+        thinking = self.default_thinking if thinking is None else thinking
+        self._validate_thinking(thinking)
+        extra = {} if thinking is None else {
+            "extra_body": {"thinking": {"type": "enabled" if thinking else "disabled"}}
+        }
         for attempt in range(self.max_retries):
             try:
                 completion = self.client.chat.completions.create(
                     model=self.llm_model,
                     messages=[{"role": "user", "content": content}],
                     temperature=0.3,
-                    timeout=self.timeout
+                    timeout=max(self.timeout, 120) if thinking else self.timeout,
+                    **extra,
                 )
                 raw = completion.choices[0].message.content or ""
                 clean_completion = self.clean_llm_content(raw)

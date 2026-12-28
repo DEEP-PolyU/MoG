@@ -4,7 +4,9 @@ from  ...utils import call_llm_api, logger
 class GraphAgenticDecomposer:
     def __init__(self, dataset_name, config):
         self.config = config
-        self.llm_client = call_llm_api.LLMCompletionCall(config.output.results_dir)
+        retrieval = getattr(config, "retrieval", None)
+        options = {"thinking": False} if getattr(retrieval, "flash_final_reasoning", False) else {}
+        self.llm_client = call_llm_api.LLMCompletionCall(config.output.results_dir, **options)
         self.dataset_name = dataset_name
             
     def read_schema(self, schema_path: str) -> str:
