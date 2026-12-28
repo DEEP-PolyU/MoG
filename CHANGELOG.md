@@ -1,5 +1,11 @@
 # MoG retrieval changelog
 
+## mog-flash-eval-v1
+
+- Add a separate offline evaluation package under `tools/flash_eval` based on `mog-final-evidence-v3` (`cfae60e`). Retrieval, prompts and graph configuration are unchanged.
+- Score archived answers, grouped supporting evidence, step budgets, token stages and paired accuracy differences. Keep fixed-trajectory replay results separate from actual generation.
+- Check 6,000 archived predictions against the 15 published answer metrics and test error handling for missing labels, unpaired IDs and duplicate requests. See [the protocol](tools/flash_eval/README.md).
+
 ## mog-final-evidence-v3
 
 - Branch from `mog-final-evidence-v2` (`d4132bb`). Limit changes to the last two admission slots before final sorting. Keep the four original-question slots, the cap of 20 and the original-question display order.
