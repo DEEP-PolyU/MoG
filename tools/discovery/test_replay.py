@@ -4,7 +4,7 @@ import unittest
 
 from mog_telemetry import capture
 from .freeze import STUDY, read
-from .ledger import DiscoveryMeter, load
+from .ledger import DiscoveryMeter, digest, load
 from .preflight import checked_graph
 from .protocol import completed, schedule
 from tools.bench_flash.run import infer
@@ -31,7 +31,7 @@ class StoredTrajectory(unittest.TestCase):
                     with capture() as trace:
                         replay = infer(graph,met,item['question'],dataset=ds,schema=schema)
                     self.assertTrue(all(replay[k]==row[k] for k in replay), item['question_id'])
-                    self.assertTrue(strip_clock(trace)==strip_clock(row['telemetry']), item['question_id'])
+                    self.assertEqual(digest(strip_clock(trace)),digest(strip_clock(row['telemetry'])),item['question_id'])
                     self.assertTrue(all(graph.chunk_id2text[c]==v for c,v in row['documents'].items()))
                     met.phase = 'judge'
                     value = met.eval(item['question'],item['ground_truth'],row['generated_answer'])

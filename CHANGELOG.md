@@ -1,5 +1,12 @@
 # MoG retrieval changelog
 
+## mog-discovery-1017-pilot-v1
+
+- Record the runner commit 8e3f0f5 separately from offline evaluation code. The frozen seed-0 scope contains 40 unique question IDs. All 40 predictions and verdicts passed the context, request and budget checks. No full run was started.
+- Add a credential-free export for both partial and complete studies. A partial-copy test counted 20 valid answers and 20 missing IDs without adding failures to the score. Separate logical stage usage, attempted spend, unavailable usage, HTTP elapsed time, backoff, graph load and concurrent throughput.
+- Add an offline pilot replay with a disabled transport. Compare normalized JSON digests for in-memory triple tuples and their stored JSON arrays, excluding only variable timings. Model-facing code and prompts remain identical to the runner tag.
+- The 89 sub-questions produced 209 valid receipts and 10 rate-limited attempts with unknown usage. The online stages reported 438,428 tokens plus 4,726 for judging. GraphRAG-Bench uses 8 eligible Match rows and 10 rows for other metrics.
+
 ## mog-discovery-1017-runner-v1
 
 - Fork the API-check tag 9993d0b in a dedicated worktree. Keep the graph, shard construction, budgets, ranking, visible prompts and evaluator fixed. Add optional question-local observations for routing, candidate ranking, evidence admission, context and timing.
