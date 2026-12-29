@@ -66,18 +66,21 @@ class Meter(LLMCompletionCall):
         assert self.phase in ("decompose","sub_answer","judge")
         return self.phase
 
-    def call_api(self,content):
+    def call_api(self,content,*,thinking=False):
         try:
-            return self._call(content)
+            return self._call(content,thinking=thinking)
         except Exception as exc:
             self.error=exc
             raise
 
-    def _call(self,content):
+    def _call(self,content,*,thinking=False):
         stage=self.stage(content)
         ordinal=1+sum(c['stage']==stage for c in self.calls)
         message={"role":"user","content":content}
         body={**OPTIONS,"messages":[message]}
+        if thinking:
+            assert stage=="initial_answer"
+            body["extra_body"]={"thinking":{"type":"enabled"}}
         key=hashlib.sha256(json.dumps(body,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
         name=f"{stage}_{ordinal}_{key}"
         path=HERE/'calls'/self.qid/(name+'.json')

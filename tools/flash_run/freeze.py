@@ -15,8 +15,8 @@ sys.path.insert(0, str(ARCHIVE / "offline_round1"))
 from fetch import REV, checked, files, plan
 
 DATASETS = ("hotpot", "2wiki", "musique")
-MODES = {"plain": "", "ircot5": "_IRCOT-5"}
-ALGORITHM_GIT = "cfae60e5b3780a504e2c98c5ce41fcb00c418c4f"
+MODES = {"plain": "", "ircot5": "_IRCOT-5", "standard": "_standard", "evidence_only": "_evidence_only"}
+ALGORITHM_GIT = "3c82071b3e476af3c5cd1ac32f9967c934f95373"
 PREVIOUS_SAMPLE = ROOT / "validation/e2e_final_v2_flash_50/sample.json"
 SEED = 2991
 SAMPLE_SIZE = 50
@@ -77,7 +77,7 @@ def freeze():
     write_once(HERE / "sample.json", frozen)
     write_once(HERE / "question_refs.json", sources)
     write_once(HERE / "report/support_ids.json", annotations)
-    print(f"Frozen {SAMPLE_SIZE} previously unsampled questions per dataset, seed {SEED}.")
+    print(f"Frozen {SAMPLE_SIZE} paired questions per dataset, seed {SEED}.")
 
 
 if __name__ == "__main__":
