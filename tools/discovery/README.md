@@ -14,6 +14,17 @@ Reissue the same pilot command after interruption. Keep the original run.json an
 
 Run `python -B -m unittest -v tools.discovery.test_metrics tools.discovery.test_runner` offline. One integration test loads the local Hotpot graph with saved replies and interrupts after prediction. Use the historical hash seed 2990 only for the legacy preflight below.
 
+## Export and recheck
+
+Use the study environment with no credentials. The report requires a fresh destination. Use the full-population report option only for a study that was explicitly expanded. The replay opens no API client, checks every pilot prompt against a saved successful slot and compares the result including ranks, scores and source evidence. Only wall-clock values may change.
+
+```bash
+python -B -m tools.discovery.report --out "$MOG_FLASH_RUN_ROOT/report"
+python -B -m unittest -v tools.discovery.test_replay
+```
+
+The UTF-8 CSV files contain per-question scores, denominators, rollups, stage costs, response times, coverage, error types and the reference gaps. Questions, steps, routing, evidence and calls have separate JSONL streams keyed by question ID. The full request text is in the referenced private receipt. Call records contain the raw service usage plus normalized fields. Judge costs are separate. Rejected responses with usage belong to attempted spend only. Unknown usage remains unknown. The average online time includes sequential sub-answers and backoff and ends when the final response is available. Graph loading and judging are separate. Throughput uses elapsed group time including judgment. The full reference gap has limited comparability across models, sampling and historical denominators.
+
 ## Scoring
 
 `python3 -B -m tools.discovery.metrics results.jsonl --per-question scores.jsonl` recomputes scores from the saved binary judgments and complete predictions. A single input must contain one model and one dataset. The GraphRAG-Bench records must include the verified source type. Exclude exactly OE for Match and use all rows for Acc, EM and token F1. Retain the all-row Match and an independent categorical label check as diagnostics. This leaves the other three benchmarks unchanged.
