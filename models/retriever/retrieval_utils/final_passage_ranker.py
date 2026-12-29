@@ -1,5 +1,6 @@
 """Rank accumulated passages against the original question."""
 
+import mog_telemetry as telemetry
 from collections import Counter
 from itertools import pairwise, zip_longest
 from math import fsum, isfinite, log1p
@@ -192,6 +193,8 @@ class FinalPassageRanker:
         ranked = sorted(self._scored_by_text, key=lambda text: rank_key(self._scored_by_text[text]))
         original_slots = min(original_slots, self.top_k)
         if not passage_lists or len(ranked) <= self.top_k or original_slots == self.top_k:
+            telemetry.passage_order(self, passage_lists, ranked, rank_key, original_slots, ranked,
+                                    set(ranked[:self.top_k]))
             return [self._scored_by_text[text][0] for text in ranked[:self.top_k]]
 
         # Canonical texts keep aliases from taking additional slots across steps.
@@ -202,8 +205,11 @@ class FinalPassageRanker:
         complete = len(lists) == len(step_queries) and all(step_queries)
         groups = self._rerank_steps(lists, step_queries) if complete else lists
         order = _admission_order(groups, ranked, original_slots)
+        admission, anchors = order, ()
         if complete and refine_tail:
             anchors = _evidence_anchors(self.original_question, step_queries, ranked, original_slots)
             order = _refine_tail(order, lists, ranked, original_slots, self.top_k, anchors)
         selected = set(order[:self.top_k])
+        telemetry.passage_order(self, passage_lists, ranked, rank_key, original_slots, admission,
+                                selected, groups, anchors)
         return [self._scored_by_text[text][0] for text in ranked if text in selected]

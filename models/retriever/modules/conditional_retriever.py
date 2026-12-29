@@ -1,4 +1,5 @@
 """Budgeted graph retrieval for one sub-query."""
+import mog_telemetry as telemetry
 from collections import Counter, defaultdict
 from dataclasses import dataclass
 from math import floor
@@ -121,6 +122,9 @@ class _SubquerySearch:
         scope = self.entity_bits | view.entity_bits
         if (not cost or view.entity_bits in self.entity_partitions or self.entity_rows + cost > limit
                 or (scope | self.endpoint_bits).bit_count() > self.entity_limit):
+            telemetry.skip(stage, view, "entities", cost,
+                           "empty" if not cost else "duplicate" if view.entity_bits in self.entity_partitions
+                           else "scan_limit" if self.entity_rows + cost > limit else "scope_limit")
             return False
 
         self.entity_partitions.add(view.entity_bits)
@@ -139,6 +143,9 @@ class _SubquerySearch:
         cost = len(view.triples)
         if (not cost or view.triple_bits in self.triple_partitions
                 or self.triple_index_rows + cost > self.triple_limit - self.adjacency_limit):
+            telemetry.skip(stage, view, "triples", cost,
+                           "empty" if not cost else "duplicate" if view.triple_bits in self.triple_partitions
+                           else "scan_limit")
             return False
 
         self.triple_partitions.add(view.triple_bits)
@@ -263,6 +270,9 @@ class ConditionalRetriever:
 
     def _search_named_entities(self, search, query_text):
         matches = self.hub_names.match(query_text)
+        part = telemetry.step()
+        if part is not None:
+            part["matched_entities"] = [self.index.entity_ids[r] for r in matches]
         if not matches:
             return
         rows = np.asarray(matches, dtype=np.int32)
@@ -296,6 +306,10 @@ class ConditionalRetriever:
             [hub.shards[i] for i in np.argsort(-(hub.centers @ query), kind="stable")]
             for hub in self.hubs
         ]
+        trace = telemetry.current()
+        if trace is not None:
+            trace["steps"].append(dict(query=query_text, skipped=[], matched_entities=[],
+                                       ranked_shards=[[s.name for s in group] for group in ranked_shards]))
         if query_text and self.hub_names is not None:
             self._search_named_entities(search, query_text)
         self._search_hub_entities(search, ranked_shards)
@@ -341,6 +355,8 @@ class ConditionalRetriever:
                 priority_chunk_ids.update(sources)
         chunks = [{"chunk_id": chunk_id} for chunk_id in sorted(chunk_ids & self.chunk_ids)]
         stats = search.scope(sum(map(len, ranked_shards)), first, additional)
+        if trace is not None:
+            telemetry.step().update(entity_hits=len(search.entity_hits), triple_hits=len(search.triple_hits))
         return ConditionalEvidence(
             entity_results=evidence, chunk_results=chunks, priority_chunk_ids=priority_chunk_ids & self.chunk_ids,
             activated_experts=list(dict.fromkeys(first + additional)), scope=stats,

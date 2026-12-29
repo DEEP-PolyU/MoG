@@ -1,5 +1,6 @@
 
 
+import mog_telemetry as telemetry
 import gc
 import time
 import torch
@@ -437,6 +438,7 @@ class MixtureOfGraphRetriever:
     def retrieval_conditional_pipeline(self, query, top_k=None):
         started = time.perf_counter()
         query_vector = self.qa_encoder.encode(query)
+        encoded = time.perf_counter()
         evidence = self.conditional_retriever.retrieve(query_vector, self.config.retrieval.top_k, query_text=query)
         fusion_started = time.perf_counter()
         query_tensor = torch.as_tensor(query_vector, dtype=torch.float32, device=self.device)
@@ -447,6 +449,10 @@ class MixtureOfGraphRetriever:
             priority_chunk_ids=evidence.priority_chunk_ids,
         )
         finished = time.perf_counter()
+        part = telemetry.step()
+        if part is not None:
+            part["seconds"] = dict(evidence.phase_times, encoding=encoded - started,
+                                   fusion=finished - fusion_started, retrieval=finished - started)
         scope = evidence.scope
         logger.info(f"Conditional sub-query scanned {scope['entity_rows_scanned']}/{scope['total_entities']} "
                     f"entity rows and {scope['triple_rows_scanned']}/{scope['total_triples']} triple rows")

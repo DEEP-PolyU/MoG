@@ -1,4 +1,5 @@
 
+import mog_telemetry as telemetry
 import time
 import psutil
 import os
@@ -194,6 +195,7 @@ class MixtureOfGraphQuestionAnswerPipeline:
             f"Sub-answer: {item['answer']}"
             for item in sub_answers
         ])
+        ranking_started = time.perf_counter()
         ranker = FinalPassageRanker(
             original_question, MoG_retriever.chunk_id2text,
             MoG_retriever.chunk_embedding_manager, self.config.retrieval.final_context_top_k,
@@ -223,6 +225,8 @@ class MixtureOfGraphQuestionAnswerPipeline:
             return self.combine_retrieved_chunks_and_triples(chunk_contents, selected_triples, ())
 
         context = render_context()
+        if telemetry.current() is not None:
+            telemetry.current()["rerank_seconds"] = time.perf_counter() - ranking_started
 
         if "irCoT-5" in retrieval_mode:
             max_steps = 5

@@ -1,4 +1,5 @@
 
+import mog_telemetry as telemetry
 from typing import Any, Collection, Dict, List
 import torch
 from ...utils import logger
@@ -134,6 +135,12 @@ class ResultsFusionEngine:
             logger.info(
                 f"  {i + 1}. triple={triple}, triple_similarity={triple_dict[triple]['triple_similarity']:.4f}, sources={triple_dict[triple]['sources']}, "
             )
+        part = telemetry.step()
+        if part is not None:
+            part["chunk_ranking"] = [dict(id=cid, score=float(score), priority=info["chunk_text"] in priority_texts)
+                                     for cid, score, info in ranked_chunks]
+            part["top_triples"] = [dict(triple=t, score=float(triple_dict[t]["triple_similarity"]))
+                                   for t in sorted_triple_list]
         return final_chunk_ids, sorted_triple_list, triple_path_list, final_entity_ids
 
     def get_fusion_stats(

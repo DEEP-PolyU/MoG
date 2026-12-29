@@ -1,4 +1,5 @@
 """Rank only the triples returned by this question's retrieval steps."""
+import mog_telemetry as telemetry
 import torch
 from torch.nn.functional import cosine_similarity
 
@@ -19,6 +20,8 @@ class FinalTripleRanker:
 
     def top_triples(self):
         if len(self._candidates) < 2:
+            if telemetry.current() is not None:
+                telemetry.current()["facts"] = [dict(text=t, score=None) for t in self._candidates.values()]
             return list(self._candidates.values())
         pending = [text for text in self._candidates if text not in self._scores]
         if pending:
@@ -33,4 +36,6 @@ class FinalTripleRanker:
                 raise ValueError("Non-finite final triple score")
             self._scores.update(zip(pending, scores.tolist(), strict=True))
         ranked = sorted(self._scores, key=lambda text: (-self._scores[text], text))
+        if telemetry.current() is not None:
+            telemetry.current()["facts"] = [dict(text=self._candidates[t], score=self._scores[t]) for t in ranked]
         return [self._candidates[text] for text in ranked[:self.passages.top_k]]

@@ -1,15 +1,17 @@
 """Pin all four QA files, prior KG/index fingerprints and support aliases."""
 from collections import Counter
 import os
+import random
+import subprocess
+
+from .settings import MODEL, URL, SEED, TEMPERATURE
 from pathlib import Path
 
 from tools.bench_flash.inputs import (ARCHIVE, BASE, DS, INDEX, REPO, REV, SCHEMA, STUDY,
-                                     checked, code, files, log, plan, read, save, sha)
+                                     checked, files, log, plan, read, save, sha)
 from tools.bench_flash.sample import get_sample
 
 DATASETS = ('hotpot','2wiki','musique',DS)
-MODEL = 'deepseek-v4.1-flash-1214-official'
-URL = 'https://discovery-api.intern-ai.org.cn/v1'
 ROOT = REPO.parent/'validation'
 PRIOR = {d:ROOT/('e2e_graphrag_bench_strict_20x20_2991' if d==DS else 'e2e_strict_20x20_flash_2991') for d in DATASETS}
 
@@ -37,9 +39,28 @@ def prior_meta(ds):
     return read(PRIOR[ds]/('graph_inputs.json' if ds==DS else f'{ds}_inputs.json'))
 
 
+def revision():
+    cmd = ["git", "-C", str(REPO)]
+    assert __debug__ and not subprocess.check_output(cmd+["status", "--porcelain"]), "Dirty checkout"
+    return subprocess.check_output(cmd+["rev-parse", "HEAD"], text=True).strip()
+
+
+def pilot(ds, rows):
+    rng = random.Random(f"{SEED}:{ds}")
+    if ds == DS:
+        ids = [i for k in ("FB", "MC", "MS", "OE", "TF")
+               for i in rng.sample([x["index"] for x in rows if x["kind"] == k], 2)]
+    else:
+        ids = rng.sample(range(len(rows)), 10)
+    assert len(set(ids)) == 10 and all(rows[i]["index"] == i for i in ids)
+    return [rows[i]["question_id"] for i in ids]
+
+
 def freeze():
     os.umask(0o077)
-    git=code()
+    if not __debug__:
+        raise RuntimeError("Do not disable validation")
+    git=revision()
     (STUDY/'input').mkdir(exist_ok=True)
     summary={}
     for ds in DATASETS:
@@ -60,7 +81,7 @@ def freeze():
             gold=STUDY/'input'/(ds+'_support.json')
             save(gold,group)
         save(filename(ds),rows)
-        summary[ds]=dict(n=len(rows),kinds=Counter(x['kind'] for x in rows),
+        summary[ds]=dict(n=len(rows),pilot=pilot(ds,rows),kinds=Counter(x['kind'] for x in rows),
                          unique_stems=len({x['stem'] for x in rows}),match_n=sum(x['kind']!='OE' for x in rows),
                          qa_sha256=sha(released_paths[3]),input_sha256=sha(filename(ds)),
                          support_sha256=sha(gold) if gold else None,graph=prior)
@@ -68,7 +89,8 @@ def freeze():
     assert sum(v['n'] for v in summary.values())==4018
     save(STUDY/'manifest.json',dict(freeze_git=git,base=BASE,revision=REV,model=MODEL,url=URL,
         mode='plain',thinking='initial_answer only',top_chunks=20,top_triples=20,sub_query_cap=.45,
-        temperature=.3,match='exclude GraphRAG-Bench OE only',datasets=summary))
+        temperature=TEMPERATURE,stream=False,sampling_seed=SEED,
+        sampling="Random('2991:'+dataset), 10 without replacement, 2/type for GraphRAG-Bench",match='exclude GraphRAG-Bench OE only',datasets=summary))
 
 
 if __name__=='__main__':

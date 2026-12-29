@@ -1,3 +1,4 @@
+import mog_telemetry as telemetry
 import json_repair
 from  ...utils import call_llm_api, logger
 
@@ -84,6 +85,8 @@ class GraphAgenticDecomposer:
                     raise ValueError("Invalid sub-question")
                 sub_questions.append(item.strip())
         except Exception as e:
+            if telemetry.current() is not None:
+                telemetry.current()["decomposition"].update(fallback=True, error=type(e).__name__)
             logger.warning(f"Using the original question after decomposition failed ({e})")
             sub_questions = [question]
         for index, sub_question in enumerate(sub_questions, start=1):

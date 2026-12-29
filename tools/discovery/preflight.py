@@ -1,5 +1,7 @@
 """Reload all four graphs and replay the historical 1017 samples without any new requests."""
 import gc
+
+from mog_telemetry import capture
 import hashlib
 import json
 import os
@@ -60,7 +62,12 @@ def preflight(ds):
         old=read(PRIOR[ds]/'cases'/item['question_id']/'plain.json')
         assert old['question']==item['question'] and old['ground_truth']==item['ground_truth']
         met=Past(ds,old)
-        row=infer(graph,met,item['question'],dataset=ds,schema=schema)
+        with capture() as trace:
+            row=infer(graph,met,item['question'],dataset=ds,schema=schema)
+        assert len(trace['steps'])==len(row['sub_questions'])
+        assert [x['id'] for x in trace['passages'] if x['final_rank']]==row['final_chunk_ids']
+        assert [x['text'] for x in trace['facts'][:20]]==row['final_triples']
+        json.dumps(trace,allow_nan=False)
         for k in row:
             assert row[k]==old[k],(ds,i,k)
         met.phase='judge'
