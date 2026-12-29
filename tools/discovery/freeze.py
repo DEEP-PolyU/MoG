@@ -45,8 +45,7 @@ def revision():
     return subprocess.check_output(cmd+["rev-parse", "HEAD"], text=True).strip()
 
 
-def pilot(ds, rows):
-    rng = random.Random(f"{SEED}:{ds}")
+def pilot(ds, rows, rng):
     if ds == DS:
         ids = [i for k in ("FB", "MC", "MS", "OE", "TF")
                for i in rng.sample([x["index"] for x in rows if x["kind"] == k], 2)]
@@ -63,6 +62,7 @@ def freeze():
     git=revision()
     (STUDY/'input').mkdir(exist_ok=True)
     summary={}
+    rng=random.Random(SEED)
     for ds in DATASETS:
         rows=released(ds)
         prior=prior_meta(ds)
@@ -81,7 +81,7 @@ def freeze():
             gold=STUDY/'input'/(ds+'_support.json')
             save(gold,group)
         save(filename(ds),rows)
-        summary[ds]=dict(n=len(rows),pilot=pilot(ds,rows),kinds=Counter(x['kind'] for x in rows),
+        summary[ds]=dict(n=len(rows),pilot=pilot(ds,rows,rng),kinds=Counter(x['kind'] for x in rows),
                          unique_stems=len({x['stem'] for x in rows}),match_n=sum(x['kind']!='OE' for x in rows),
                          qa_sha256=sha(released_paths[3]),input_sha256=sha(filename(ds)),
                          support_sha256=sha(gold) if gold else None,graph=prior)
@@ -89,8 +89,8 @@ def freeze():
     assert sum(v['n'] for v in summary.values())==4018
     save(STUDY/'manifest.json',dict(freeze_git=git,base=BASE,revision=REV,model=MODEL,url=URL,
         mode='plain',thinking='initial_answer only',top_chunks=20,top_triples=20,sub_query_cap=.45,
-        temperature=TEMPERATURE,stream=False,sampling_seed=SEED,
-        sampling="Random('2991:'+dataset), 10 without replacement, 2/type for GraphRAG-Bench",match='exclude GraphRAG-Bench OE only',datasets=summary))
+        temperature=TEMPERATURE,stream=False,sampling_seed=SEED,request_seed=SEED,replicates=1,
+        sampling="Random(0) shared in DATASETS order, 10 without replacement, 2/type for GraphRAG-Bench",match='exclude GraphRAG-Bench OE only',datasets=summary))
 
 
 if __name__=='__main__':

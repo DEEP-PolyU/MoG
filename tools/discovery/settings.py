@@ -8,7 +8,7 @@ URL = 'https://discovery-api.intern-ai.org.cn/v1'
 TEMPERATURE = 0.3
 TIMEOUT = 120
 STAGES = ('decompose', 'sub_answer', 'initial_answer', 'judge')
-SEED = 2991
+SEED = 0
 WORKERS = 2
 ATTEMPTS = 4
 
@@ -16,7 +16,7 @@ ATTEMPTS = 4
 def body_for(stage, prompt):
     assert stage in STAGES and prompt.strip()
     flag = 'enabled' if stage == 'initial_answer' else 'disabled'
-    return dict(model=MODEL, temperature=TEMPERATURE, stream=False,
+    return dict(model=MODEL, temperature=TEMPERATURE, stream=False, seed=SEED,
                 messages=[dict(role='user', content=prompt)], extra_body={'thinking': {'type': flag}})
 
 
