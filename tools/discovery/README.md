@@ -1,6 +1,18 @@
-# Discovery compatibility checks
+# MoG Discovery 1017 ordinary experiment
 
-This branch records API and evaluation checks only. No full online benchmark was started. The previous strict 20 + 20 labels and reports remain intact.
+Use this study with the immutable released data and local index. The runner keeps a single seed-0 trajectory per ID. With no flags it checks the frozen pilot offline. The only paid command for the pilot is `python -B -m tools.discovery.runner --online`. Never invoke the older study scripts to resume this experiment.
+
+## Environment and scope
+
+Use the inference probe virtual environment, a dedicated owner-only `MOG_FLASH_RUN_ROOT`, the verified `MOG_BENCH_INDEX`, `PYTHONHASHSEED=0`, disabled dotenv, offline HF/Transformers and one BLAS thread. On a clean checkout create the study directory, then run `python -B -m tools.discovery.freeze` once. Preserve manifest.json when resuming. The pilot uses one Random(0) sequence in HotpotQA, 2Wiki, MuSiQue and GraphRAG-Bench order. The last draw takes two IDs each from FB, MC, MS, OE and TF. The explicit population extension flag requires a separate decision. It reuses the matching pilot IDs and is never triggered automatically.
+
+For paid work set `MOG_DISCOVERY_KEY_FILE` to a regular 0600 file outside the study. Only the path is supplied to the process. No HTTP headers or reasoning text are stored. Prompt and visible response logs are private. Disable automatic SDK retries. A single stage has a lifetime limit of four attempts for transient errors or unusable replies. A 401, 403, quota error, model mismatch or invalid usage pauses work. A pending receipt means remote processing is unknown. Check the provider before choosing the explicit retry option. A lost HTTP reply may still be billable.
+
+## Recovery and validation
+
+Reissue the same pilot command after interruption. Keep the original run.json and folders together. The lock excludes competing writers. Successful exact slots are read from disk. A verified prediction only needs judgment. Completed cases are verified and skipped, including when the credential is absent. Settings, tracked runtime hashes, dependency versions and the manifest must match. Each receipt in attempts/, each prediction and verdict in cases/, run.json and session timing in sessions/ are envelopes with data and a SHA-256 digest. Use `tools.discovery.ledger.load` to validate them. Do not edit scores, remove difficult items or fill missing slots from earlier experiments.
+
+Run `python -B -m unittest -v tools.discovery.test_metrics tools.discovery.test_runner` offline. One integration test loads the local Hotpot graph with saved replies and interrupts after prediction. Use the historical hash seed 2990 only for the legacy preflight below.
 
 ## Scoring
 

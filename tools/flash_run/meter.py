@@ -43,7 +43,7 @@ def log_event(name,data):
 
 
 def add_usage(records):
-    return {k:sum(t[k] for t in records) for k in PRICES}
+    return {k:sum(t[k] for t in records) if all(t[k] is not None for t in records) else None for k in PRICES}
 
 
 class Meter(LLMCompletionCall):

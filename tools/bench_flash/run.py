@@ -63,7 +63,9 @@ def infer(graph, met, question, *, dataset=DS, schema=SCHEMA):
         graph, answers, question, 20, bundle, KEY, context_trace=contexts,
         per_step_chunk_ids=[p['retrieved_chunks'] for p in parts])
     assert not extra and n_steps == 0 and len(contexts) == 1 and ids == contexts[0]['chunk_ids']
-    assert met.calls[-1]['stage'] == 'initial_answer' and met.calls[-1]['reasoning_tokens'] > 0
+    assert met.calls[-1]['stage'] == 'initial_answer'
+    reasoning = met.calls[-1]['reasoning_tokens']
+    assert reasoning is None or reasoning > 0
     assert len(met.calls) == 2 + len(sub) and answer.strip()
     triples = contexts[0]['triples']
     chunks = [graph.chunk_id2text[c] for c in ids]

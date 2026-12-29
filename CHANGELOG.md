@@ -1,5 +1,12 @@
 # MoG retrieval changelog
 
+## mog-discovery-1017-runner-v1
+
+- Fork the API-check tag 9993d0b in a dedicated worktree. Keep the graph, shard construction, budgets, ranking, visible prompts and evaluator fixed. Add optional question-local observations for routing, candidate ranking, evidence admission, context and timing.
+- Pin one seed-0 draw and one ordinary run per ID on Discovery deepseek-v4.1-flash-1017 for all four stages. Use a single Python RNG in dataset order, stratifying GraphRAG-Bench to cover all five types. The submitted PDF describes random clustering initialization in Fig. 6b without specifying a numeric seed. Seed 0 is a pilot choice. Existing fitted inputs and algorithm constants are unchanged.
+- Replace the legacy client binding for this branch, disable implicit retries and provider fallback. Require a protected credential file. Store visible content and API usage, split prediction from judgment, seal each attempt, guard concurrency with a process lock and verify inputs before continuation.
+- Validate question membership, model, token counts, sub-query scan and scope limits, actual prompt evidence, answer augmentation and judge references. Test interrupted calls, reply reuse, input drift, retries, fail-closed responses and judge-only recovery.
+
 ## mog-graphrag-bench-flash-v1
 
 - Branch from `mog-strict-20x20-v1` (2c31727). Reuse the released GraphRAG-Bench KG and its cached chunk text. Build resumable, aligned, locally encoded normalized matrices for entities, triples and passages. Write completed matrices sequentially.
