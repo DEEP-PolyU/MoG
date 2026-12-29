@@ -6,6 +6,12 @@ This is the official codebase for **MoG**. It organizes knowledge into **always-
   <img src="content/MoG_main.png" alt="MoG framework" width="92%"/>
 </p>
 
+## Current experimental configuration
+
+This branch uses `retrieval.final_context_top_k=20` as a separate ceiling for each type of original-question evidence. It reranks the triples returned by the steps against the original question, preserving the existing passage selection. Every IRCoT update applies both caps again. A short candidate list is never padded. Inspect `original_question_contexts` and `final_triples` in retrieval results to audit the evidence actually presented.
+
+For the Flash study, use `MoGConditionalRetrieval`, model `deepseek-v4.1-flash-1017`, and `--override '{"retrieval":{"flash_final_reasoning":true}}'`. The single ordinary answer uses Flash thinking. Decomposition, sub-answers, IRCoT and judging use disabled thinking. See [the change history](CHANGELOG.md) for the historical versions.
+
 ## Highlights
 
 - **Hub + Expert dual view of a KG.** Hubs capture broadly useful, structurally central knowledge; experts capture domain-specific, semantically coherent subsets — entities can belong to multiple hubs/experts.

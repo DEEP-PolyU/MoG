@@ -2,6 +2,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
+
+import torch
 from unittest.mock import Mock, patch
 
 from models.retriever.mixture_of_graph_question_answer_pipeline import (
@@ -127,7 +129,8 @@ class QAContextTests(unittest.TestCase):
         self.assertEqual(selected, ["late", *reversed(first_ids[15:]), *reversed(first_ids[:14])])
         self.assertEqual(final_prompt.count("\nChunk "), 20)
         self.assertEqual(final_prompt.count("(A, linked, B)"), 1)
-        self.assertEqual(final_prompt.count("A -> B"), 1)
+        self.assertNotIn("A -> B", final_prompt)
+        self.assertNotIn("Triple Paths:", final_prompt)
         self.assertIn(texts[first_ids[0]], final_prompt)
         self.assertNotIn(texts[first_ids[14]], final_prompt)
         self.assertIn(texts[first_ids[0]], model.call_api.call_args_list[0].args[0])
@@ -263,6 +266,51 @@ class QAContextTests(unittest.TestCase):
         self.assertEqual(ranker.top_ids(groups, original_slots=1, step_queries=["Where?", None]),
                          ["a", "b", "c"])
         self.assertEqual(_evidence_anchors("RAM?", [], ["Royal Air Museum", "River Art Map"], 1), [])
+
+    def test_twenty_each_and_ircot_reranks_added_triples_by_original_question(self):
+        pipe, model = self.make_pipeline(["draft", "The new query is: next?", "So the answer is: yes", "yes"])
+        ids = [str(i) for i in range(22)]
+        facts = [f"(City, region {i}, country)" for i in range(22)]
+        extra = "(City, region, disputed, country)"
+        embeddings = self.make_embeddings({cid: float(cid) for cid in ids})
+        embeddings.encode_query.return_value = torch.tensor([1., 0.])
+        vectors = {f: [float(i), 1.] for i, f in enumerate(facts)}
+        vectors[extra] = [30., 1.]
+        embeddings.qa_encoder = Mock()
+        embeddings.qa_encoder.encode.side_effect = lambda seq, **kw: torch.tensor([vectors[t] for t in seq])
+        result = SimpleNamespace(final_chunk_ids=[], final_triples=[extra, facts[0]],
+                                 final_triple_paths=["hidden -> facts"], activated_experts=[])
+        retriever = SimpleNamespace(retrieve=Mock(return_value=result), chunk_embedding_manager=embeddings,
+                                    chunk_id2text={i: f"Text {i}" for i in ids})
+        trace = []
+        pool = dict(retrieved_chunks=ids, retrieved_triples=[*facts, facts[0], "(City,  region 2, country)"],
+                    retrieved_triple_paths=["hidden -> facts"])
+        pipe.final_query_processing(retriever, [], "original?", 20, pool,
+                                    "MoGConditionalRetrieval_irCoT-5", context_trace=trace)
+        self.assertEqual([len(c["chunk_ids"]) for c in trace], [20, 20])
+        self.assertEqual(trace[0]["triples"], facts[:1:-1])
+        self.assertEqual(trace[1]["triples"], [extra, *facts[:2:-1]])
+        embeddings.encode_query.assert_called_once_with("original?")
+        self.assertEqual([c.args[0] for c in embeddings.qa_encoder.encode.call_args_list], [facts, [extra]])
+        for call, ctx in zip(model.call_api.call_args_list, [trace[0], trace[0], trace[1], trace[1]], strict=True):
+            prompt = call.args[0]
+            self.assertIn("Triples:\n" + ", ".join(ctx["triples"]) + "\nChunks:", prompt)
+            self.assertNotIn("hidden -> facts", prompt)
+            self.assertNotIn(facts[0], prompt)
+
+    def test_final_triples_without_chunks_have_deterministic_ties_and_no_padding(self):
+        pipe, model = self.make_pipeline(["yes"])
+        embeddings = self.make_embeddings({})
+        embeddings.encode_query.return_value = torch.tensor([1., 0.])
+        embeddings.qa_encoder = Mock()
+        embeddings.qa_encoder.encode.return_value = torch.tensor([[1., 0.], [2., 0.]])
+        retriever = SimpleNamespace(chunk_id2text={}, chunk_embedding_manager=embeddings)
+        trace = []
+        pool = dict(retrieved_chunks=[], retrieved_triples=["(B, in, C)", "(A, in, D)", "(A, in, D)"])
+        pipe.final_query_processing(retriever, [], "original?", 20, pool, "MoGConditionalRetrieval",
+                                    context_trace=trace)
+        self.assertEqual(trace, [dict(chunk_ids=[], triples=["(A, in, D)", "(B, in, C)"])])
+        embeddings.encode_query.assert_called_once_with("original?")
 
     def test_bad_decomposition_still_retrieves_original_question(self):
         config = SimpleNamespace(output=SimpleNamespace(results_dir="unused"))

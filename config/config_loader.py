@@ -307,8 +307,8 @@ class ConfigManager:
                 logger.warning(f"Schema path not found for {dataset_name}: {dataset_config.schema_path_base}")
         if self.retrieval.top_k <= 0:
             raise ValueError("top_k must be positive")
-        if type(self.retrieval.final_context_top_k) is not int or self.retrieval.final_context_top_k < 1:
-            raise ValueError("final_context_top_k must be a positive integer")
+        if type(self.retrieval.final_context_top_k) is not int or not 1 <= self.retrieval.final_context_top_k <= 20:
+            raise ValueError("final_context_top_k must be an integer from 1 to 20")
         if type(self.retrieval.final_original_question_slots) is not int or self.retrieval.final_original_question_slots < 0:
             raise ValueError("final_original_question_slots must be a nonnegative integer")
         if type(self.retrieval.final_step_rerank) is not bool:

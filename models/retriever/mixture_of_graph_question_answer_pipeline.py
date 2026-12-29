@@ -6,6 +6,7 @@ from ..utils import logger, LLMCompletionCall
 
 from .retrieval_utils import ResultSaver
 from .retrieval_utils.final_passage_ranker import FinalPassageRanker
+from .retrieval_utils.final_triple_ranker import FinalTripleRanker
 from .retrieval_utils.run_manifest import build_run_manifest
 
 
@@ -185,7 +186,8 @@ class MixtureOfGraphQuestionAnswerPipeline:
         return sub_answers, processing_stats_for_all_sub_questions, retrieval_time_sub_query_list, generation_time_sub_answer_list
 
     def final_query_processing(self, MoG_retriever, sub_answers, original_question, top_k,
-                               processing_stats_sub_questions, retrieval_mode, *, per_step_chunk_ids=()):
+                               processing_stats_sub_questions, retrieval_mode, *, per_step_chunk_ids=(),
+                               context_trace=None):
 
         subq_text = "Initial analysis:\n" + "\n".join([
             f"Sub-question {item['step']}: {item['sub_question']}\n"
@@ -209,12 +211,16 @@ class MixtureOfGraphQuestionAnswerPipeline:
 
         ranker.add(processing_stats_sub_questions["retrieved_chunks"])
         selected_chunk_ids = select_passages()
-        retrieved_triples = list(dict.fromkeys(processing_stats_sub_questions["retrieved_triples"]))
-        retrieved_triple_paths = list(dict.fromkeys(processing_stats_sub_questions["retrieved_triple_paths"]))
+        triples = FinalTripleRanker(ranker)
+        triples.add(processing_stats_sub_questions["retrieved_triples"])
 
         def render_context():
+            selected_triples = triples.top_triples()
+            if context_trace is not None:
+                context_trace.append({"chunk_ids": list(selected_chunk_ids), "triples": selected_triples})
             chunk_contents = [MoG_retriever.chunk_id2text[chunk_id] for chunk_id in selected_chunk_ids]
-            return self.combine_retrieved_chunks_and_triples(chunk_contents, retrieved_triples, retrieved_triple_paths)
+            # A separate path block would expose facts outside the same top-K.
+            return self.combine_retrieved_chunks_and_triples(chunk_contents, selected_triples, ())
 
         context = render_context()
 
@@ -321,8 +327,7 @@ class MixtureOfGraphQuestionAnswerPipeline:
                     passage_lists.append(new_chunk_ids)
                     step_queries.append(current_query)
                     selected_chunk_ids = select_passages()
-                    retrieved_triples = list(dict.fromkeys(retrieved_triples + triple_contents))
-                    retrieved_triple_paths = list(dict.fromkeys(retrieved_triple_paths + triple_paths))
+                    triples.add(triple_contents)
                     context = render_context()
 
                     logger.info(f"Retrieved {len(triple_contents)} new triples, {len(chunk_contents)} new chunks, {len(triple_paths)} new triple paths")
@@ -430,10 +435,12 @@ class MixtureOfGraphQuestionAnswerPipeline:
                 processing_stats["retrieved_triples"].extend(stats["retrieved_triples"])
                 processing_stats["retrieved_triple_paths"].extend(stats["retrieved_triple_paths"])
 
+            context_trace = []
             final_answer, processing_stats_ircot, ircotstep, generation_final_answer_time, final_chunk_ids = (
                 self.final_query_processing(
                     MoG_retriever, sub_answers, original_question, config.retrieval.top_k, processing_stats, retrieval_mode,
                     per_step_chunk_ids=[stats["retrieved_chunks"] for stats in processing_stats_for_all_sub_questions],
+                    context_trace=context_trace,
                 )
             )
 
@@ -476,6 +483,7 @@ class MixtureOfGraphQuestionAnswerPipeline:
                 "retrieved_triples_count": len(retrieved_triples),
                 "retrieved_chunks_count": len(retrieved_chunks),
                 "final_chunks_count": len(final_chunk_ids),
+                "final_triples_count": len(context_trace[-1]["triples"]),
             }
 
             retrieval_results = {
@@ -491,6 +499,9 @@ class MixtureOfGraphQuestionAnswerPipeline:
                 "retrieved_triples": retrieved_triples,
                 "retrieved_chunks": retrieved_chunks,
                 "final_chunk_ids": final_chunk_ids,
+                "final_triples": context_trace[-1]["triples"],
+                "final_triples_count": len(context_trace[-1]["triples"]),
+                "original_question_contexts": context_trace,
                 "final_chunk_contents": [MoG_retriever.chunk_id2text[chunk_id] for chunk_id in final_chunk_ids],
                 "retrieved_triple_paths_count": len(retrieved_triple_paths),
                 "retrieved_triple_paths": retrieved_triple_paths

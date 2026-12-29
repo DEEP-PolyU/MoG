@@ -26,6 +26,7 @@ retrieval:
     device: cpu
     max_workers: 4
   top_k: 20
+  # Independent limits for unique chunks and unique triples, including IRCoT updates.
   final_context_top_k: 20
   final_original_question_slots: 4
   final_step_rerank: true

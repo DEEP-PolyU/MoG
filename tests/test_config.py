@@ -39,6 +39,13 @@ class ConfigTests(unittest.TestCase):
             config.override_config({"mixture_of_graph": {"hub_percentile": 110}})
         self.assertEqual(config.get_dataset_config("demo"), dataset)
 
+    def test_default_evidence_limit_is_twenty_per_type(self):
+        config = ConfigManager()
+        self.assertEqual(config.retrieval.final_context_top_k, 20)
+        for value in (21, 0, True, 1.5):
+            with self.assertRaisesRegex(ValueError, "final_context_top_k"):
+                config.override_config({"retrieval": {"final_context_top_k": value}})
+
     def test_saved_config_can_be_overridden_again(self):
         with TemporaryDirectory() as temp:
             config = ConfigManager(construction_mode="MoGBuild")

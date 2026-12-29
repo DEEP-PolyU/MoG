@@ -129,6 +129,12 @@ class FinalPassageRanker:
         self._document_frequencies = Counter()
         self._scored_by_text = {}
 
+    @property
+    def query_embedding(self):
+        if self._query_embedding is None:
+            self._query_embedding = self.embeddings.encode_query(self.original_question)
+        return self._query_embedding
+
     def add(self, chunk_ids):
         pending = {}
         for chunk_id in dict.fromkeys(chunk_ids):
@@ -140,10 +146,8 @@ class FinalPassageRanker:
         if not pending:
             return
 
-        if self._query_embedding is None:
-            self._query_embedding = self.embeddings.encode_query(self.original_question)
         scores = self.embeddings.batch_chunk_similarity(
-            query_embedding=self._query_embedding, chunk_id_list=list(pending.values()),
+            query_embedding=self.query_embedding, chunk_id_list=list(pending.values()),
         )
         for text, chunk_id in pending.items():
             score = scores.get(chunk_id)

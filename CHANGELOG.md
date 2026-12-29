@@ -1,5 +1,11 @@
 # MoG retrieval changelog
 
+## mog-strict-20x20-v1
+
+- Start from `mog-flash-answer-v1` (859cab4). Set the default original-question context to at most 20 distinct passages and 20 distinct triples, separately. The shared limit may be lowered for smaller contexts.
+- Preserve the v3 passage ranker. Use the original question and local sentence encoder to score the deduplicated, rendered triples by cosine similarity. Resolve ties by text. Keep the full candidate pool across IRCoT steps and apply both limits to each updated context. Exclude the separate path block from original-question contexts.
+- Record the selected facts and passage IDs after every update. Candidate counts remain separate. The graph, per-step retrieval, 45% budgets, previous-answer augmentation and Flash prompt options are unchanged.
+
 ## mog-flash-answer-v1
 
 - Add the optional `retrieval.flash_final_reasoning` setting for `deepseek-v4.1-flash-1017`. Ordinary final answers cross-check the question's links and use the model's thinking mode on a single request.
