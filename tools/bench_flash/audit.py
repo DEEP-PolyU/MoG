@@ -67,7 +67,8 @@ def audit():
     assert config['options'] == dict(model='deepseek-v4.1-flash-1017',temperature=.3,extra_body={'thinking':{'type':'disabled'}})
     assert spec == get_sample() and config['final_top_k'] == config['final_triple_top_k'] == 20
     assert sha(INDEX/'chunk.rows.jsonl') == read(INDEX/'sources.json')['rows']['chunk']['sha256']
-    docs = dict(json.loads(line) for line in (INDEX/'chunk.rows.jsonl').open())
+    with (INDEX/'chunk.rows.jsonl').open() as stream:
+        docs = dict(json.loads(line) for line in stream)
     ids_seen, prompts, scopes, predictions = set(),Counter(),[],[]
     for item in spec['items']:
         qid = item['question_id']

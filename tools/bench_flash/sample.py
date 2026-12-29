@@ -5,7 +5,7 @@ import os
 import random
 from statistics import mean
 
-from .inputs import (ARCHIVE, BASE, CHUNKS, CORPUS, DS, INDEX, OFFICIAL, QA, REV, STUDY,
+from .inputs import (BASE, CHUNKS, CORPUS, DS, INDEX, OFFICIAL, QA, REV, STUDY,
                      checked, code, files, log, read, save, sha)
 
 SEED = 2991
@@ -40,7 +40,7 @@ def get_sample():
         path = OFFICIAL / (kind+'.jsonl')
         assert checked(path, files[f'datasets/{DS}/{kind}.jsonl'])
         hashes[path.name] = sha(path)
-        for j, line in enumerate(path.open(encoding='utf-8'), 1):
+        for j, line in enumerate(path.read_text(encoding='utf-8').splitlines(), 1):
             row = json.loads(line)
             i = len(rows)
             assert all(data[i][a] == row[b] for a, b in columns), (i, kind, j)
@@ -55,7 +55,7 @@ def get_sample():
     assert len(set(indices)) == len({x['stem'] for x in selected}) == N
     return dict(dataset=DS, base=BASE, revision=REV, qa_sha256=sha(QA),
                 official=inventory['repository'], official_revision=inventory['revision'],
-                matched_fields=columns, matched_records=len(rows), source_hashes=hashes,
+                matched_fields=[list(pair) for pair in columns], matched_records=len(rows), source_hashes=hashes,
                 unused_rationale_differences=differences, seed=SEED, n=N,
                 sampling='random.Random(seed).sample(range(matched_records), n)',
                 sample=indices, population_counts=Counter(r['kind'] for r in rows),
@@ -69,7 +69,8 @@ def chunk_lengths():
     assert sha(rows) == read(INDEX / 'sources.json')['rows']['chunk']['sha256']
     from models.utils.chunk_store import read_chunks
     docs = read_chunks(CHUNKS)
-    assert docs == dict(json.loads(line) for line in rows.open())
+    with rows.open() as stream:
+        assert docs == dict(json.loads(line) for line in stream)
     corpus = read(CORPUS)
     assert len(docs) == len(corpus) == 48398
     def normalize(s):

@@ -80,7 +80,8 @@ def analyze(root):
     spec = json.loads((root/'sample.json').read_bytes())
     proof = json.loads((root/'report/proof.json').read_bytes())
     results = root/'report/graphrag-bench_MoG_results.jsonl'
-    raw = [json.loads(line) for line in results.open(encoding='utf-8')]
+    with results.open(encoding='utf-8') as stream:
+        raw = [json.loads(line) for line in stream]
     assert len(raw)==len({x['question_id'] for x in raw})==spec['n']==proof['questions']==50
     assert Counter(r['kind'] for r in raw)==spec['counts']
     for item,result in zip(spec['items'],raw,strict=True):
