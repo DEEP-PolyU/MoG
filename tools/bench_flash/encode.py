@@ -79,7 +79,8 @@ def build(kind,pool,settings):
     log(kind,'rows',len(lookup),'unique model inputs',len(order),'tokens',tokens)
     work=INDEX/'checkpoints'/kind
     work.mkdir(parents=True,exist_ok=True)
-    result=np.lib.format.open_memmap(dest.with_suffix('.building'),mode='w+',dtype=np.float32,shape=(len(lookup),DIM))
+    # Scatter to RAM. Write the completed matrix to block storage sequentially.
+    result=np.empty((len(lookup),DIM),dtype=np.float32)
     keys=lookup.argsort(kind='stable')
     done=0
     for i in range(0,len(order),BLOCK):
@@ -100,11 +101,14 @@ def build(kind,pool,settings):
         result[pos]=block[lookup[pos]-i]
         done+=sum(len(t)//2 for t in group)
         log(kind,i+len(group),'/',len(order),'model inputs',done,'/',tokens,'tokens',round(done/(time.monotonic()-start)),'tokens/s')
-    result.flush()
     baseline=model.encode(list(probe.values()),batch_size=24,normalize_embeddings=True,show_progress_bar=False)
     checks=np.sum(result[list(probe)]*baseline,axis=1)
     assert checks.min()>.99999
     assert np.max(np.abs(np.linalg.norm(result,axis=1)-1)) < 1e-5
+    with dest.with_suffix('.building').open('wb') as f:
+        np.save(f,result,allow_pickle=False)
+        f.flush()
+        os.fsync(f.fileno())
     del result
     dest.with_suffix('.building').replace(dest)
     info=dict(kind=kind,shape=[len(lookup),DIM],dtype='float32',sha256=sha(dest),
@@ -133,6 +137,13 @@ def main():
     settings=dict(index_version=1,format='L2 normalized matrix, sorted row ids, exact inner product',
                   encoder=identity,source_manifest=sha(INDEX/'sources.json'),script_sha256=sha(__file__),
                   torch=torch.__version__,workers=WORKERS)
+    previous=INDEX/'interrupted-19117ae'/'triple.build.json'
+    if previous.exists():
+        # This version changes only matrix assembly after encoding each input.
+        old=read(previous)
+        assert old['script_sha256']=='d985bb6358fa9eb1a662470d1a0c5c44ed36e486690062e24f35a45f5da6bb33'
+        assert old==dict(settings,script_sha256=old['script_sha256'])
+        log('Compatible checkpoints from 19117ae',len(list((INDEX/'checkpoints'/'triple').glob('*.npy'))))
     log('Encoding locally',identity)
     matrices={}
     with multiprocessing.get_context('fork').Pool(WORKERS) as pool:
