@@ -38,3 +38,28 @@ def breakdown(rows):
     scores = list(map(scored,rows))
     return {'overall':summarize(scores),'by_type':{k:summarize([r for r in scores if r['kind']==k])
             for k in sorted(set(s['kind'] for s in scores))}}
+
+
+def main():
+    import argparse
+    import hashlib
+    import json
+    from pathlib import Path
+    parser=argparse.ArgumentParser(description='Rescore previously judged MoG answer rows without any network calls.')
+    parser.add_argument('input',type=Path)
+    parser.add_argument('--per-question',type=Path)
+    args=parser.parse_args()
+    data=args.input.read_bytes()
+    rows=[json.loads(line) for line in data.splitlines() if line.strip()]
+    if len({r['model'] for r in rows})!=1 or len({r['dataset'] for r in rows})!=1:
+        raise ValueError('Use one dataset and model per file')
+    out=dict(**breakdown(rows),model=rows[0]['model'],input_sha256=hashlib.sha256(data).hexdigest())
+    if args.per_question:
+        with args.per_question.open('x',encoding='utf-8') as stream:
+            for row in rows:
+                print(json.dumps(scored(row),ensure_ascii=False),file=stream)
+    print(json.dumps(out,indent=2,ensure_ascii=False))
+
+
+if __name__=='__main__':
+    main()
