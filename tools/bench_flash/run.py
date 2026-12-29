@@ -39,14 +39,14 @@ def trace(parts):
     return out
 
 
-def infer(graph, met, question):
+def infer(graph, met, question, *, dataset=DS, schema=SCHEMA):
     dec = GraphAgenticDecomposer.__new__(GraphAgenticDecomposer)
-    dec.config, dec.dataset_name, dec.llm_client = graph.config, DS, met
+    dec.config, dec.dataset_name, dec.llm_client = graph.config, dataset, met
     pipe = MixtureOfGraphQuestionAnswerPipeline.__new__(MixtureOfGraphQuestionAnswerPipeline)
     pipe.config, pipe.llm_client = copy.copy(graph.config), met
     pipe.config.retrieval = copy.copy(graph.config.retrieval)
     met.phase = 'decompose'
-    sub = dec.question_decomposition(question, str(SCHEMA))
+    sub = dec.question_decomposition(question, str(schema))
     if met.error:
         raise met.error
     assert len(met.calls) == 1 and sub
@@ -74,7 +74,7 @@ def infer(graph, met, question):
     assert set(ids) <= set(bundle['retrieved_chunks']) and set(triples) <= set(bundle['retrieved_triples'])
     text = pipe.combine_retrieved_chunks_and_triples(chunks, triples, ())
     contexts[0]['context_sha256'] = hashlib.sha256(text.encode()).hexdigest()
-    return dict(dataset=DS, question_id=met.qid, mode='plain', question=question, generated_answer=answer,
+    return dict(dataset=dataset, question_id=met.qid, mode='plain', question=question, generated_answer=answer,
                 sub_questions=sub, sub_answers=[a['answer'] for a in answers], sub_retrieval=steps,
                 ircotstep=n_steps, ircot_retrieval=[], final_chunk_ids=ids, contexts=contexts,
                 final_triples=triples, online=add_usage(met.calls))

@@ -29,7 +29,7 @@ def render(kind, stem, choices):
     return '\n'.join(lines)
 
 
-def get_sample():
+def get_sample(*, full=False):
     data = read(QA)
     assert len(data) == 1018 and checked(QA, files[f'datasets/{DS}/{DS}.json'])
     inventory = read(OFFICIAL.parent.parent / 'official_inventory.json')
@@ -50,14 +50,15 @@ def get_sample():
             rows.append(dict(question_id=f'{DS}_{i}', index=i, kind=kind, source_line=j, stem=stem,
                              choices=choices, question=render(kind, stem, choices), ground_truth=data[i]['answer']))
     assert len(rows) == len(data)
-    indices = random.Random(SEED).sample(range(len(rows)), N)
+    indices = list(range(len(rows))) if full else random.Random(SEED).sample(range(len(rows)), N)
     selected = [rows[i] for i in indices]
-    assert len(set(indices)) == len({x['stem'] for x in selected}) == N
+    if not full:
+        assert len(set(indices)) == len({x['stem'] for x in selected}) == N
     return dict(dataset=DS, base=BASE, revision=REV, qa_sha256=sha(QA),
                 official=inventory['repository'], official_revision=inventory['revision'],
                 matched_fields=[list(pair) for pair in columns], matched_records=len(rows), source_hashes=hashes,
-                unused_rationale_differences=differences, seed=SEED, n=N,
-                sampling='random.Random(seed).sample(range(matched_records), n)',
+                unused_rationale_differences=differences, seed=None if full else SEED, n=len(indices),
+                sampling='all row IDs in release order' if full else 'random.Random(seed).sample(range(matched_records), n)',
                 sample=indices, population_counts=Counter(r['kind'] for r in rows),
                 counts=Counter(r['kind'] for r in selected), targets_pct=TARGETS, tolerance_pp=1.5,
                 mode='plain', evidence_limits=[20,20], cap_per_subquery=0.45,
