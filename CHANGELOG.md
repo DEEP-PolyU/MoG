@@ -1,5 +1,11 @@
 # MoG retrieval changelog
 
+## mog-graphrag-bench-flash-v1
+
+- Branch from `mog-strict-20x20-v1` (2c31727). Reuse the released GraphRAG-Bench KG and its cached chunk text. Build resumable, aligned, locally encoded normalized matrices for entities, triples and passages. Write completed matrices sequentially.
+- Restore the typed question records and choice texts by validating all 1,018 stems, answers and two topic fields against the merged data. Freeze a simple random 50-question sample with seed 2991 before running the ordinary Flash mode.
+- Keep the original 45% per-sub-query budgets, question-level 20 + 20 selection, reasoning and judging settings. Add request auditing, a fully offline replay with the saved model outputs and a separate label diagnostic in [tools/bench_flash](tools/bench_flash/README.md).
+
 ## mog-strict-20x20-v1
 
 - Start from `mog-flash-answer-v1` (859cab4). Set the default original-question context to at most 20 distinct passages and 20 distinct triples, separately. The shared limit may be lowered for smaller contexts.
